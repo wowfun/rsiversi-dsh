@@ -18,7 +18,7 @@ export async function applicationTools(ctx,{load,key,generation,sessions,resolve
   const {renderPrompt}=prompt;
   const {assembleContextFor,agentEvents}=await load('@deepseek-ai/dsh-agent');
   const runtimeContext=runtimeContextProjection({...prompt,...await load('@deepseek-ai/dsh-llm')});
-  const {execute,executionMode}=toolPipeline(ctx,await load('@deepseek-ai/dsh-tools/pipeline'),tools);
+  const {execute,executionMode,captureStep}=toolPipeline(ctx,await load('@deepseek-ai/dsh-tools/pipeline'));
   const views=new Map(),secret=Buffer.from(key);
   const lanes={capture:{active:0,limit:24},release:{active:0,limit:64},cancel:{active:0,limit:24},work:{active:0,limit:24}};
   function release(id) {
@@ -34,7 +34,7 @@ export async function applicationTools(ctx,{load,key,generation,sessions,resolve
       throw Error('Tool capture requires the native request model selection');
     if(views.has(view)||views.size>=64)throw Error('Tool capture capacity');
     const row={bindings:new Map(),calls:new Map(),reserved:new Set(reserved)};
-    row.lease=await boundary.capture(signal,()=>row.selection?.dispose());
+    row.lease=await boundary.capture(signal);
     // Capacity and identity can change while reconciliation blocks capture.
     if(views.has(view)||views.size>=64){row.lease.release();throw Error('Tool capture capacity');}
     views.set(view,row);
@@ -42,14 +42,11 @@ export async function applicationTools(ctx,{load,key,generation,sessions,resolve
     return row.lease.run(async()=>{try{
       const agent=row.agent=await resolveAgent(header.id,stop);
       stop.throwIfAborted();
-      row.selection=await sessions.withToolAgent(agent,()=>ctx.tools.resolve({agent,modelSelection,signal:stop}));
-      if(stop.aborted){
-        row.selection.dispose();
-        row.selection=undefined;
-        stop.throwIfAborted();
-      }
+      row.toolStep=await sessions.withToolAgent(agent,()=>captureStep(agent));
+      stop.throwIfAborted();
       const rows=[],delegated=allowed&&new Set(allowed);
-      for(const [name,definition] of [...row.selection.view(agent)].sort(([a],[b])=>a<b?-1:a>b?1:0)){
+      for(const definition of [...row.toolStep.declarations].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
+        const name=definition.name;
         if(row.reserved.has(name)||delegated&&!delegated.has(name)||name==='report_result')continue;
         if(row.reserved.size+rows.length>=64)break;
         const timeout=definition.timeoutMs??null;
@@ -61,7 +58,7 @@ export async function applicationTools(ctx,{load,key,generation,sessions,resolve
       }
       row.modelSelection=modelSelection;
       const assembly=row.assembly=await sessions.withToolAgent(agent,()=>ctx.systemPrompt.assemble({
-        ...assembleContextFor(agent,stop),modelSelection,toolSet:row.selection,
+        ...assembleContextFor(agent,stop),modelSelection,toolStep:row.toolStep,
       }));
       stop.throwIfAborted();
       return {generation,view,tools:rows,instructions:renderPrompt(assembly)};
@@ -96,7 +93,7 @@ export async function applicationTools(ctx,{load,key,generation,sessions,resolve
   async function run(input,signal,view){
     const {name,args,identity}=input;
     const result=await sessions.withToolAgent(view.agent,()=>execute({agent:view.agent,callId:identity.call_id,name,
-      arguments:args,toolSet:view.selection,signal}),signal,{generation,effect:input.effect});
+      arguments:args,toolStep:view.toolStep,signal}),signal,{generation,effect:input.effect});
     const contexts=toolContextOutput(result.additionalContexts??[]);
     // The pipeline detached and froze plugin data; this fresh envelope stays
     // private to this request view, so its payloads can be shared.
@@ -122,7 +119,7 @@ export async function applicationTools(ctx,{load,key,generation,sessions,resolve
         if(call.kind==='function'){
           try{args=args?JSON.parse(args):{};}catch{return false;}
         }
-        return executionMode({agent:row.agent,toolSet:row.selection,callId:call.id,
+        return executionMode({agent:row.agent,toolStep:row.toolStep,callId:call.id,
           name:call.name,arguments:args,signal})==='parallel';
       }
       case '/v1/start':

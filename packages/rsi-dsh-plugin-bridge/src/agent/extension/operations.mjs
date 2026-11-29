@@ -78,7 +78,7 @@ export function agentOperations({get,registry,request}) {
           fact_horizon === undefined ? undefined : { turn_id, step_id, fact_horizon }, modelSelection, previous);
         signal?.throwIfAborted();
         if (payload.inputs.length) throw new Error('pre-step emitted unsupported direct message delivery');
-        const owned = new Set(registry.definitions().map(definition => definition.name));
+        const owned = new Set(registry.getAll().map(definition => definition.name));
         const selected = new Set(payload.result.tools);
         return { kind: 'staged', operation_id, expected_revision: payload.expectedRevision, token,
           events: eventReply(payload.suffix), checkpoint: payload.checkpoint, instructions: payload.result.instructions,

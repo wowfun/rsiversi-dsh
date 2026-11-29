@@ -165,6 +165,7 @@ test('the workbench skill registry discovers and withdraws an original bundle pr
   await ctx.plugin((await load('@deepseek-ai/dsh-commands')).default);
   await ctx.plugin((await load('@deepseek-ai/dsh-agent')).AgentRegistry);
   await ctx.plugin(toolModule.default);
+  await ctx.plugin((await load('@deepseek-ai/dsh-tool-registry-native')));
   await ctx.plugin((await load('@deepseek-ai/dsh-system-prompt')).default);
   ctx.provide('workingDirectory',{});ctx.provide('profileContext',{dir});ctx.provide('pluginManager',{});
   ctx.provide('schedule',{deliveryLimits:()=>({newSessionIntervalSeconds:300})});
@@ -192,7 +193,7 @@ test('the workbench skill registry discovers and withdraws an original bundle pr
   t.after(()=>cold[Symbol.asyncDispose]());
   assert.equal((await ctx.skills.get('dsh-doc',{scope:cold.key})).provider,'filesystem');
   await ctx.agentPresets.bindSession(agent,'standard');
-  const names=()=>ctx.tools.definitions(agent).map(tool=>tool.name).sort();
+  const names=()=>ctx.tools.getAll(agent).map(tool=>tool.name).sort();
   assert.deepEqual(names(),['plugin_inspect','plugin_manager','schedule_create','schedule_edit','schedule_list','schedule_view','skill']);
   for(const id of ['custom-native','empty-dsh']){
     await ctx.agentPresets.select(agent,id);

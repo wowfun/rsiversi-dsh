@@ -31,7 +31,7 @@ async function invoke(row,input,execute,next,ask,signal) {
       return original.value;
     }};
   const result=await execute({agent:row.agent,callId:input.call_id,
-    name:input.name,arguments:input.args,toolSet:row.selection,signal},definition,ask);
+    name:input.name,arguments:input.args,toolStep:row.toolStep,signal},definition,ask);
   const isError=result.isError===true;
   if(!original&&isError){
     const reason=result.content.filter(block=>block.type==='text').map(block=>block.text).join('\n');

@@ -13,14 +13,16 @@ export function resultMetadata({error, meta}) {
 
 /** The Rust Tool owner admits a single body. DSH owns policy, wrapping,
  * rendering and result finalization inside this invocation. */
-export function toolPipeline(ctx, {ToolExecutionPipeline}, {projectToolSchema}) {
+export function toolPipeline(ctx, {ToolExecutionPipeline, NativeToolRegistry, ToolStep}) {
   const invocation=new AsyncLocalStorage();
   const registry=ctx.tools;
+  registry.setRoot(new NativeToolRegistry('rsi-native-tool-registry'));
   const pipeline=new ToolExecutionPipeline(ctx,{
-    get(name,agent,toolSet) {
+    get(name,agent,toolStep) {
       const grant=invocation.getStore();
       if(grant?.native && grant.input.agent===agent && grant.native.name===name)return grant.native;
-      return registry.executable(name,agent,toolSet);
+      const entry=registry.get(name,agent);
+      return entry!==undefined && (toolStep?.declares(entry) ?? true) ? entry : undefined;
     }
   });
   ctx.on('approval/request',(request,next)=>{
@@ -34,10 +36,6 @@ export function toolPipeline(ctx, {ToolExecutionPipeline}, {projectToolSchema}) 
     if (!input || input.agent!==exec.agent || grant.used || exec.parent || exec.callId!==input.callId || exec.name!==input.name ||
       !isDeepStrictEqual(exec.arguments,input.arguments)) return 'Tool execution requires an RSI invocation authority';
     grant.used=true;
-  });
-  registry.setExecutor({
-    describe(definitions){return {schemas:definitions.map(definition=>projectToolSchema(definition,false))};},
-    async execute(){throw new Error('Tool execution requires an RSI invocation authority');}
   });
   async function execute(input,native,ask){
     const grant={input,native,ask,used:false};
@@ -53,5 +51,9 @@ export function toolPipeline(ctx, {ToolExecutionPipeline}, {projectToolSchema}) 
       grant.ask=undefined;
     }
   }
-  return {execute,executionMode:input=>pipeline.executionMode(input).kind};
+  return {
+    execute,
+    executionMode:input=>pipeline.executionMode(input).kind,
+    captureStep:agent=>ToolStep.capture(registry,agent),
+  };
 }

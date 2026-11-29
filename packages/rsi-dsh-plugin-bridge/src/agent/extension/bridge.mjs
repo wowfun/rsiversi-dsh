@@ -36,7 +36,7 @@ export async function createBridge({ cohortRoot, cohortLoader, configuration, re
   await ctx.plugin(prompt.default);
   await ctx.plugin(agents.AgentRegistry);
   const runtimeContext = runtimeContextProjection({...prompt,...llm});
-  const {execute:executeTool} = toolPipeline(ctx,await cohort.subpath('@deepseek-ai/dsh-tools','pipeline'),tools);
+  const {execute:executeTool,captureStep} = toolPipeline(ctx,await cohort.subpath('@deepseek-ai/dsh-tools','pipeline'));
   await ctx.plugin(commands.default);
   ctx.provide('workingDirectory',nativeWorkingDirectory({ctx,lifetime:lifetime.signal,
     directoryOf:session=>records.get(session.id)?.cwd,
@@ -136,7 +136,7 @@ export async function createBridge({ cohortRoot, cohortLoader, configuration, re
       return { protocol: 6, commands: ctx.commands.list(catalogScope).map(command => ({
         id: `rsi.extension.command.${command.name}`, name: command.name, description: command.description, draft_safe: true,
         composer_input:command.input?{kind:'text',hint:command.input.hint}:{kind:'none'},
-      })), tools: ctx.tools.definitions().map(definition => {
+      })), tools: ctx.tools.getAll().map(definition => {
         const schema = tools.projectToolSchema(definition, true);
         return { definition: { name: schema.name, description: schema.description, input_schema: schema.parameters },
           interaction: definition.name === plan.EXIT_PLAN_MODE ? { kind: 'human' } : { kind: 'execution', timeout_ms: definition.timeoutMs ?? 30_000 } };
@@ -148,9 +148,8 @@ export async function createBridge({ cohortRoot, cohortLoader, configuration, re
       try {
         if (record.staged) throw new Error('canonical receipt required before schema selection');
         const owner = agent(record);
-        const selection = await ctx.tools.resolve({ agent: owner, signal: lifetime.signal });
-        try { return [...selection.view(owner).values()].map(definition => tools.projectToolSchema(definition, true)); }
-        finally { selection.dispose(); }
+        const toolStep = captureStep(owner);
+        return toolStep.declarations.map(definition => tools.projectToolSchema(definition, true));
       } finally { release(); }
     },
     async tool(id, operationId, name, args, signal, factHorizon) {
@@ -160,16 +159,14 @@ export async function createBridge({ cohortRoot, cohortLoader, configuration, re
         const callId = record.mapping.calls.find(call => call.effect === operationId)?.id ?? operationId;
         operation.observedThrough = record.session.seq; operation.callId = callId;
         const owner = agent(record);
-        const selection = await ctx.tools.resolve({ agent: owner, signal: operation.signal });
-        try {
-          if (!selection.view(owner).has(name)) throw new Error('tool not admitted for this Step');
-          const result=await activeTool.run(operation,()=>executeTool({agent:owner, callId, name, arguments:args, toolSet:selection, signal:operation.signal}));
-          if(operation.inputs.some(input=>input.kind!=='inject'))throw Error('Tool steering requires native interrupt admission');
-          const deferred=[...operation.inputs.map(input=>input.message),...(result.additionalContexts??[])];
-          operation.inputs=[];
-          return {value:result.value??null,content:result.content,isError:result.isError===true,metadata:resultMetadata(result),concludeTurn:result.concludesTurn===true,
-            contexts:toolContextOutput(deferred)};
-        } finally { selection.dispose(); }
+        const toolStep = captureStep(owner);
+        if (!toolStep.declarations.some(def => def.name === name)) throw new Error('tool not admitted for this Step');
+        const result=await activeTool.run(operation,()=>executeTool({agent:owner, callId, name, arguments:args, toolStep, signal:operation.signal}));
+        if(operation.inputs.some(input=>input.kind!=='inject'))throw Error('Tool steering requires native interrupt admission');
+        const deferred=[...operation.inputs.map(input=>input.message),...(result.additionalContexts??[])];
+        operation.inputs=[];
+        return {value:result.value??null,content:result.content,isError:result.isError===true,metadata:resultMetadata(result),concludeTurn:result.concludesTurn===true,
+          contexts:toolContextOutput(deferred)};
       }, signal);
     },
     async command(id, operationId, name, rawInput = '', signal, factHorizon) {
@@ -189,19 +186,17 @@ export async function createBridge({ cohortRoot, cohortLoader, configuration, re
             throw Error('prepared Step is outside captured history');
         }
         const owner = agent(record);
-        const selection = await ctx.tools.resolve({ agent: owner, modelSelection, signal: operation.signal });
-        try {
-          const assembly = await ctx.systemPrompt.assemble({ agent: owner, modelSelection, signal: operation.signal, toolSet: selection });
-          const rows = captured ? await claimedRows(record.session, record.mapping, async seq => {
-            let fact;
-            await readHistory(request, {session_id:id,operation_id:operationId}, seq-1, seq, value=>{fact=value;}, operation.signal);
-            return fact;
-          }, previous) : [];
-          const decision = await prepareRows({ ctx, agent: owner, rows, previous,
-            modelSelection, assembly, signal: operation.signal }, {agentEvents: agents.agentEvents, runtimeContext});
-          return { prompts: assembly.sections, instructions: prompt.renderPrompt(assembly), decision,
-            tools: [...selection.view(owner).keys()] };
-        } finally { selection.dispose(); }
+        const toolStep = captureStep(owner);
+        const assembly = await ctx.systemPrompt.assemble({ ...agents.assembleContextFor(owner, operation.signal), modelSelection, toolStep });
+        const rows = captured ? await claimedRows(record.session, record.mapping, async seq => {
+          let fact;
+          await readHistory(request, {session_id:id,operation_id:operationId}, seq-1, seq, value=>{fact=value;}, operation.signal);
+          return fact;
+        }, previous) : [];
+        const decision = await prepareRows({ ctx, agent: owner, rows, previous,
+          modelSelection, assembly, signal: operation.signal }, {agentEvents: agents.agentEvents, runtimeContext});
+        return { prompts: assembly.sections, instructions: prompt.renderPrompt(assembly), decision,
+          tools: toolStep.declarations.map(def => def.name) };
       }, signal);
     },
     close() {
