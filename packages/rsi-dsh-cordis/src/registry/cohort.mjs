@@ -1,4 +1,4 @@
-import {readdir,readFile} from 'node:fs/promises';
+import {readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 
@@ -9,22 +9,19 @@ export async function installedPeers(root) {
     .filter(name=>!name.startsWith('.')).sort().map(name=>'@deepseek-ai/'+name);
   const top=new Set(await readdir(join(root,'node_modules')));
   names.push(...['react','react-dom','zod'].filter(name=>top.has(name)));
-  const packages=new Map();
-  for(const name of names) {
-    const manifest=JSON.parse(await readFile(join(root,'node_modules',name,'package.json'),'utf8'));
-    packages.set(name,manifest);
-  }
-  return packages;
+  return new Set(names);
 }
 
-export async function packPeers(root,packages,archive,tar,signal) {
+/** Archive specifications are relative to the import root (a sibling of
+ * `archives`), so identical inputs produce identical manifests and locks. */
+export async function packPeers(root,peers,archive,tar,signal) {
   const dependencies={};
-  for(const name of packages.keys()) {
+  for(const name of peers) {
     signal.throwIfAborted();
-    const target=join(archive,createHash('sha256').update(name).digest('hex')+'.tgz');
-    await tar.c({gzip:true,file:target,cwd:join(root,'node_modules',name),prefix:'package',
+    const file=createHash('sha256').update(name).digest('hex')+'.tgz';
+    await tar.c({gzip:true,file:join(archive,file),cwd:join(root,'node_modules',name),prefix:'package',
       filter:path=>!path.split(/[\\/]/).includes('.rsi-namespace-pin')},['.']);
-    dependencies[name]='file:'+target.replaceAll('\\','/');
+    dependencies[name]='file:../archives/'+file;
   }
   return dependencies;
 }

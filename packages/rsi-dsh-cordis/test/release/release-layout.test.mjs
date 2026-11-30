@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, mkdtemp, open, readFile, rm, truncate, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {createRequire} from 'node:module';
@@ -286,4 +286,14 @@ test('leased runtime peers share identity while nested private dependencies keep
   assert.throws(()=>resolver.entry(import.meta.url),/outside the leased profile/);
   assert.equal(probe('shared'),ext.shared);
   assert.equal((await import(pathToFileURL(join(extraPath,'probe.mjs')))).shared,ext.shared);
+});
+
+test('releaseLayout rejects an oversized package-lock.json before reading it into memory',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'rsi-oversized-lock-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const lockPath=join(root,'package-lock.json');
+  const handle=await open(lockPath,'w');
+  await handle.close();
+  await truncate(lockPath,64*1024*1024+1);
+  await assert.rejects(releaseLayout(root,['example'],[]),/npm lock capacity/);
 });

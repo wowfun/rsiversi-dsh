@@ -71,9 +71,7 @@ export async function importRelease(base,npmRoot,request,signal,runtimeRoots) {
     const policy=request.options?.builds??{};
     if(typeof policy!=='object' || Array.isArray(policy) || Object.values(policy).some(value=>typeof value!=='boolean'))
       throw new Error('Invalid registry build decisions');
-    const lock=JSON.parse(await readFile(join(root,'package-lock.json'),'utf8'));
-    const present=Object.keys(runtime).filter(name=>lock.packages['node_modules/'+name]?.version===runtime[name]);
-    const groups=await releaseLayout(root,present,plugins,signal,{hostPeers:runtime,
+    const groups=await releaseLayout(root,null,plugins,signal,{hostPeers:runtime,
       build:builds=>rebuildApproved(npmRoot,root,work,builds,policy,signal,cache)});
     const hostPeers = {};
     const resolvedRuntime=new Map((groups.get('runtime') ?? []).map(item=>[item.location,item]));

@@ -1,4 +1,4 @@
-import {lstat,mkdir,rename,writeFile} from 'node:fs/promises';
+import {lstat,mkdir,readdir,rename,rm,writeFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {basename,dirname,join,delimiter} from 'node:path';
@@ -24,14 +24,25 @@ export function registryEnvironment(source=process.env) {
 }
 
 export async function moveRegistryCache(profile) {
-  const legacy=join(profile,'cache','npm'),destination=registryCache(profile);
+  const legacy=join(profile,'cache','npm'),stateDir=profileState(profile),destination=registryCache(profile);
   const previous=await lstat(legacy).catch(error=>{if(error.code!=='ENOENT')throw error;});
   if(!previous?.isDirectory())return;
-  await mkdir(profileState(profile),{recursive:true});
+  await mkdir(stateDir,{recursive:true});
   const current=await lstat(destination).catch(error=>{if(error.code!=='ENOENT')throw error;});
   // A previous application version may have populated its old location
-  // again. Preserve both sets of downloaded data outside the portable tree.
-  await rename(legacy,current?destination+'-previous-'+randomUUID():destination);
+  // again. Retain only the latest displaced backup so repeated legacy runs
+  // cannot accumulate unbounded download trees.
+  if(!current) {
+    await rename(legacy,destination);
+    return;
+  }
+  const latestBackup='npm-previous-'+randomUUID();
+  await rename(legacy,join(stateDir,latestBackup));
+  const entries=await readdir(stateDir).catch(()=>[]);
+  for(const name of entries) {
+    if(name.startsWith('npm-previous-') && name!==latestBackup)
+      await rm(join(stateDir,name),{recursive:true,force:true});
+  }
 }
 
 export const npmImportFlags = Object.freeze(['--ignore-scripts','--bin-links=false','--install-links=true',
@@ -103,7 +114,7 @@ async function runNpm(npmRoot,root,work,args,signal,cache=join(work,'cache')) {
     signal.addEventListener('abort', abort, {once:true}); if (signal.aborted) abort();
     for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output = (output + bytes.toString()).slice(-8192); });
     child.once('error', reject);
-    child.once('close', code => { signal.removeEventListener('abort', abort); if (killed) reject(new Error('Import cancelled')); else if (code) reject(new Error(`npm import failed (${code}): ${output}`)); else accept(); });
+    child.once('close', (code, terminated) => { signal.removeEventListener('abort', abort); if (killed) reject(new Error('Import cancelled')); else if (code !== 0) reject(new Error(`npm import failed (${code ?? terminated}): ${output}`)); else accept(); });
   });
   signal.throwIfAborted();
 }

@@ -70,6 +70,11 @@ test('opening an existing profile moves only its npm cache outside portable back
   await moveRegistryCache(profile);
   const old=(await readdir(profileState(profile))).find(name=>name.startsWith('npm-previous-'));
   assert.equal(await readFile(join(profileState(profile),old,'tarball'),'utf8'),'alternate');
+  await mkdir(legacy);await writeFile(join(legacy,'tarball'),'latest');
+  await moveRegistryCache(profile);
+  const backups=(await readdir(profileState(profile))).filter(name=>name.startsWith('npm-previous-'));
+  assert.equal(backups.length,1,'older displaced legacy caches are retired instead of accumulating');
+  assert.equal(await readFile(join(profileState(profile),backups[0],'tarball'),'utf8'),'latest');
 });
 test('two isolated installs reuse the integrity-checked registry tarball', {skip:!npm},async t=>{
   const root=await mkdtemp(join(tmpdir(),'rsi-registry-cache-'));

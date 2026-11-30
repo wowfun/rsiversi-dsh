@@ -64,9 +64,10 @@ export async function importCohort({ cohortRoot, workspace, work, specifications
   }
   await walkFiles(join(root,'node_modules'), async () => {}, {signal});
   await validatePackages(join(root,'node_modules'));
+  // Resolve with the ESM conditions the cohort loader executes under.
+  const imported = await loadCohort(root);
   for (const name of plugins) {
-    const entry = await realpath(createRequire(join(root,'package.json')).resolve(name));
-    const local = relative(root,entry);
+    const local = relative(await realpath(root),imported.entry(name));
     if (local.startsWith('..') || isAbsolute(local)) throw new Error('Plugin entry escaped imported cohort');
   }
   const {version:npmVersion}=JSON.parse(await readFile(join(npmRoot,'package.json'),'utf8'));

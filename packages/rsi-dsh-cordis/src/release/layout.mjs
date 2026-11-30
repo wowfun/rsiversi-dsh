@@ -111,7 +111,8 @@ export async function releaseLayout(root, runtimeRoots, pluginRoots, signal, {ho
       for(const dependency of Object.values(record.dependencies))if(records.has(dependency))todo.push(dependency);
     }
   }
-  for (const name of runtimeRoots) mark(name,'runtime');
+  const selectedRuntimeRoots = runtimeRoots ?? Object.keys(hostPeers ?? {}).filter(name => lock.packages['node_modules/'+name]?.version === hostPeers[name]);
+  for (const name of selectedRuntimeRoots) mark(name,'runtime');
   for (const name of pluginRoots) mark(name,name);
   if(build) {
     const builds=[...records.values()].filter(row=>row.owners.size && !row.owners.has('runtime')
