@@ -23,7 +23,8 @@ export async function searchSessionMessages(provider,query,signal,{RemoteError,S
     const records=await provider.listSessions(signal);
     signal.throwIfAborted();
     const visible=new Set();
-    for(const {header} of records)if(header.cwd!==undefined)visible.add(header.id);
+    // Subagent children and side conversations are not sidebar rows, so they take no result slot.
+    for(const {header} of records)if(header.cwd!==undefined&&header.origin===undefined)visible.add(header.id);
     if(!visible.size)return {items:[],hasMore:false};
     const items=new Map(),cursors=new Set();
     let cursor,limit=maximum;

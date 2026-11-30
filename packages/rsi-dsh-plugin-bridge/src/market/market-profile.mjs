@@ -160,13 +160,23 @@ export async function createMarketProfile({profile,state,modules,call,reconcile,
   const saveSelection=(selected,rollback=null)=>saveSelections(journal,selected,rollback);
   async function restore(previous,rollback,restoring=false) {
     const changes=Object.fromEntries(rollback.touched.map(name=>[name,previous[name]??null]));
-    await materializeSelections({...previous,...changes},{dependencies:{}},restoring);
+    // Links the transaction touched must be repaired before its recovery record
+    // clears; unrelated committed selections may stay temporarily unavailable.
+    await materializeSelections(changes,{dependencies:{}},false);
+    const unrelated=Object.fromEntries(Object.entries(previous).filter(([name])=>!Object.hasOwn(changes,name)));
+    await materializeSelections(unrelated,{dependencies:{}},restoring);
     await restoreProfileFiles(profile,rollback.files);
     installed=previous;
   }
   if(durable.rollback) {
-    await restore(installed,durable.rollback,true);
-    await saveSelection(installed);
+    try {
+      await restore(installed,durable.rollback,true);
+      await saveSelection(installed);
+    } catch(error) {
+      // Keep the durable record for the next start and fence mutations now.
+      console.warn('DSH profile recovery pending:',String(error.message??error).slice(0,500));
+      pending={installed:{},failed:true};
+    }
   }
   else {await syncManifest(installed,true);await discardRecovery(journal);}
   await retain(Object.values(installed));

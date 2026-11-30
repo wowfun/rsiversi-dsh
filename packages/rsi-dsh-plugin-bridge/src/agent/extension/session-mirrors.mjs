@@ -4,6 +4,8 @@ import {ForkTransfers} from '../../session/fork-transfer.mjs';
 import {restoreMapping} from '../../history/history.mjs';
 import {isAbsolute} from 'node:path';
 
+const premeasuredBytes = Symbol('rsi.premeasuredBytes');
+
 class Lane {
   #tail = Promise.resolve();
   pending = 0;
@@ -51,10 +53,13 @@ export function sessionMirrors({ctx, api, llm, surface, request, records, intent
     const lineage = validateLineage(canonical.lineage, events.length);
     if ((canonical.inheritedEventCount ?? 0) !== (lineage?.inheritedEventCount ?? 0)) throw new Error('fork inherited count mismatch');
     const available = 256 * 1024 * 1024 - forks.encodedBytes - residentBytes(canonical.header.id);
-    let bytes = events.length === 0 ? 2 : events.length + 1; // JSON array brackets and commas.
-    for (const event of events) {
-      bytes += encodedEventBytes(event);
-      if (bytes > available) break;
+    let bytes = events[premeasuredBytes];
+    if (bytes === undefined) {
+      bytes = events.length === 0 ? 2 : events.length + 1; // JSON array brackets and commas.
+      for (const event of events) {
+        bytes += encodedEventBytes(event);
+        if (bytes > available) break;
+      }
     }
     if (bytes > available) throw new Error('generation mirror capacity');
     const replacement = new SessionFacade(ctx, api, { ...canonical, events }, false);
@@ -78,6 +83,8 @@ export function sessionMirrors({ctx, api, llm, surface, request, records, intent
     record.mapping = mapping;
     record.epoch++;
     record.agent=undefined;
+    record.announced=undefined;
+    record.step=undefined;
     record.views = views;
   }
   function get(id) { const record = records.get(id); if (signal.aborted || !record) throw new Error('Session unavailable'); return record; }
@@ -100,7 +107,7 @@ export function sessionMirrors({ctx, api, llm, surface, request, records, intent
       }
       makeRoom(session_id);
       if (record) record.settled = false;
-      loading.set(session_id, { session_id, created_at, local_cwd, creation_cwd, revision, count, events: [], bytes: 0 });
+      loading.set(session_id, { session_id, created_at, local_cwd, creation_cwd, revision, count, events: [], bytes: 0, eventBytes: 2, pages: 0 });
       return 'transfer';
     },
     appendAgentLoad({ session_id, offset, events }) {
@@ -111,6 +118,7 @@ export function sessionMirrors({ctx, api, llm, surface, request, records, intent
       const mirrored = forks.encodedBytes + residentBytes();
       if (bytes > 64 * 1024 * 1024 || load.bytes + bytes > 64 * 1024 * 1024 || mirrored + bytes > 256 * 1024 * 1024) throw new Error('load page capacity');
       load.events.push(...structuredClone(events)); load.bytes += bytes;
+      load.eventBytes += bytes - 2 + (load.pages++ ? 1 : 0);
     },
     abortAgentLoad({ session_id }) {
       loading.delete(session_id);
@@ -125,6 +133,7 @@ export function sessionMirrors({ctx, api, llm, surface, request, records, intent
       const mirrored = forks.encodedBytes + residentBytes();
       if (mirrored + bytes > 256 * 1024 * 1024) throw new Error('generation mirror capacity');
       loading.delete(session_id);
+      Object.defineProperty(load.events, premeasuredBytes, { value: load.eventBytes });
       await this.loadAgent({...load, checkpoint});
     },
     async loadAgent({ session_id, created_at, local_cwd, creation_cwd, revision, events, checkpoint }) {
@@ -140,7 +149,7 @@ export function sessionMirrors({ctx, api, llm, surface, request, records, intent
       const id = canonical.header.id;
       let record = records.get(id);
       if (!record) {
-        makeRoom(id, Buffer.byteLength(JSON.stringify(canonical.events)));
+        makeRoom(id, canonical.events[premeasuredBytes] ?? Buffer.byteLength(JSON.stringify(canonical.events)));
         record = { settled: false, lane: new Lane(), epoch: 0, staged: null, active: null, receipts: new Map(), executing: new Set() };
         restore(record, canonical); record.cwd=cwd; records.set(id, record);
       } else {

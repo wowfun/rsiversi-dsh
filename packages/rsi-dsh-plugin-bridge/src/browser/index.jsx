@@ -81,7 +81,7 @@ export async function installWorkbenchBridge(sdk, approved) {
     const feed = observe(scope.feed);
     const [expanded, setExpanded] = useState(false);
     const identity = JSON.parse(block.key);
-    const turn = feed.entries.find(({event}) => event.type === 'turn/start' && event.data.rsi?.session === scope.owner.view.session && event.data.rsi?.turn === identity.turn)?.event.data.turn;
+    const turn = scope.turnMap(feed).get(identity.turn);
     const original = chat?.nodes.values().find(node => node.kind === 'tool-call' && node.data.root.callId === identity.identity?.call_id
       && (node.location.kind === 'step' ? node.location.turn.turn : node.location.kind === 'turn' ? node.location.turn.turn : undefined) === turn)?.data.root;
     if (!original) return fallback;
@@ -98,7 +98,7 @@ export async function installWorkbenchBridge(sdk, approved) {
   function Plans({ scope, turn }) {
     const feed = observe(scope.feed);
     observe(scope.chat);
-    const number = feed.entries.find(({event}) => event.type === 'turn/start' && event.data.rsi?.session === scope.owner.view.session && event.data.rsi?.turn === turn)?.event.data.turn;
+    const number = scope.turnMap(feed).get(turn);
     if (number === undefined) return null;
     return <BoundPlans scope={scope} turn={number}/>;
   }
@@ -130,9 +130,24 @@ export async function installWorkbenchBridge(sdk, approved) {
   }
   function Preview({ scope }) {
     const { preview } = observe(scope.state);
+    const panelRef = React.useRef(null);
+    const openerRef = React.useRef(null);
+    useEffect(() => {
+      if (!preview) {
+        if (openerRef.current && typeof openerRef.current.focus === 'function' && document.contains(openerRef.current)) {
+          openerRef.current.focus();
+        }
+        openerRef.current = null;
+        return;
+      }
+      if (typeof window !== 'undefined' && window.matchMedia?.('(max-width: 700px)').matches) {
+        openerRef.current ??= document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        panelRef.current?.focus();
+      }
+    }, [Boolean(preview)]);
     if (!preview) return null;
     const Component = scope.entry('sidebar.right.pane.tab', '@deepseek-ai/dsh-client-ui-plan').component;
-    return <aside className="rsi-dsh-preview" aria-label="Plan preview"><header><strong>{preview.resource.value?.title ?? preview.tab.title}</strong>
+    return <aside ref={panelRef} tabIndex={-1} className="rsi-dsh-preview" aria-label="Plan preview"><header><strong>{preview.resource.value?.title ?? preview.tab.title}</strong>
       <button type="button" aria-label="Close plan preview" onClick={() => scope.closePreview()}>×</button></header>
       <Component useTabInfo={() => ({ tab: preview.tab })} useResource={() => preview.resource} t={scope.translate('plan')}/></aside>;
   }

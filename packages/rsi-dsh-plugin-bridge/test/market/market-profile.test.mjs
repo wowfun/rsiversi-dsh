@@ -657,3 +657,24 @@ test('local directory and tarball installs record file provenance and never quer
     assert.deepEqual(cleaned.dependencies,{[dirName]:'file:'+localDir,[regName]:regVersion});
     assert.deepEqual(cleaned.dsh.profile.bundles,[dirName,regName]);
   });
+
+test('interrupted rollback keeps its durable record until every touched link restores',async t=>{
+  const base=await mkdtemp(join(tmpdir(),'rsi-market-touched-'));
+  t.after(()=>rm(base,{recursive:true,force:true}));
+  const profile=join(base,'profile'),state=join(base,'state');await mkdir(profile);await mkdir(state);
+  const roots=rootSet();let fail=true;
+  const options={profile,state,call:async(method,args)=>{assert.equal(method,'application.roots');return roots(args);},
+    modules:{installationDependency(){if(fail)throw Error('transient link failure');}}};
+  const journal=join(state,'selections.json');
+  const rollback=await captureRecovery(journal,profile);rollback.touched.push('touched-plugin');
+  await saveSelections(journal,{},rollback);
+  const warn=console.warn;console.warn=()=>{};
+  try{
+    const first=await createMarketProfile(options);
+    assert.deepEqual((await readSelections(journal)).rollback.touched,['touched-plugin']);
+    await assert.rejects(first.transaction(()=>assert.fail('fenced')),/recovery requires restarting the application with the same profile/);
+  }finally{console.warn=warn;}
+  fail=false;
+  await createMarketProfile(options);
+  await assert.rejects(lstat(journal),{code:'ENOENT'});
+});

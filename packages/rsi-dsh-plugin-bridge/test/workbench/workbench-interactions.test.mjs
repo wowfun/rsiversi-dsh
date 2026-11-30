@@ -68,3 +68,28 @@ test('authenticated browser windows share the original owner Peer and settle one
     assert.equal(decisions,1);
   }finally{firstWindow.abort();abort.abort();await observing;await frames.return();await foreign.return();}
 });
+
+test('a transient approval delivery failure re-offers the card until one decision is accepted',async()=>{
+  const json=JSON.stringify({approvals:[{subject:{session_id:'session'},id:'approval',action:'run tool probe',reason:'evidence'}],questions:[]});
+  let reads=0,attempts=0,cards=0;const accepted=Promise.withResolvers();
+  const scope={async interactions(_session,operation,signal){
+    if(operation.type==='next'){
+      if(reads++)return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+      return {json,offset:0,next_offset:Buffer.byteLength(json),total_bytes:Buffer.byteLength(json)};
+    }
+    if(operation.type==='approval'){
+      if(!attempts++)throw Error('transient Host failure');
+      accepted.resolve(operation);return {accepted:true};
+    }
+    return null;
+  }};
+  const ctx={async waterfall(_target,event){assert.equal(event,'approval/request');cards++;return 'allowed-once';}};
+  const original=console.error;console.error=()=>{};
+  const stop=new AbortController();
+  try{
+    const observing=workbenchInteractions(ctx,scope,{scopeTarget:agent=>agent}).observe('session',stop.signal);
+    assert.deepEqual(await accepted.promise,{type:'approval',owner:'session',id:'approval',decision:'allow_once'});
+    assert.equal(cards,2);assert.equal(attempts,2);assert.equal(reads>=1,true);
+    stop.abort();await observing;
+  }finally{console.error=original;stop.abort();}
+});

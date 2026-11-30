@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {SessionProjectionJournal} from '../session/session-projection-journal.mjs';
 import {modelIntents,modelObservationCorrelations} from '../session/model-intents.mjs';
@@ -158,31 +159,59 @@ export function workbenchOwners({ctx,api,llm,command,submit,read,release:release
   return {
     async open(header,meta,call,release,signal,first) {
       if(closed)throw Error('Application Session owner retired');
+      signal?.throwIfAborted();
+      const boundCall=AsyncLocalStorage.bind(call),boundRelease=AsyncLocalStorage.bind(release);
       let row=rows.get(header.id)?.deref();
       if(!row) {
-        let pending=opening.get(header.id);
-        if(!pending) {
-          pending=create(header,meta,call,release,signal,first).then(row=>{
-            const reference=new WeakRef(row);rows.set(header.id,reference);
-            collected.register(row,{id:header.id,reference});return row;
-          });
-          opening.set(header.id,pending);
-          void pending.finally(()=>{if(opening.get(header.id)===pending)opening.delete(header.id);}).catch(()=>{});
+        const waiter={header,meta,call:boundCall,release:boundRelease,signal,first};
+        let entry=opening.get(header.id);
+        if(!entry) {
+          const waiters=new Set([waiter]);
+          const promise=(async()=>{
+            while(waiters.size) {
+              const leader=waiters.values().next().value;
+              if(leader.signal?.aborted){waiters.delete(leader);continue;}
+              try {
+                const created=await create(leader.header,leader.meta,leader.call,leader.release,leader.signal,leader.first);
+                const reference=new WeakRef(created);rows.set(header.id,reference);
+                collected.register(created,{id:header.id,reference});return created;
+              } catch(error) {
+                if(leader.signal?.aborted){waiters.delete(leader);if(waiters.size)continue;}
+                throw error;
+              }
+            }
+            throw signal?.reason??Error('Application Session open cancelled');
+          })();
+          entry={waiters,promise};
+          opening.set(header.id,entry);
+          void promise.finally(()=>{if(opening.get(header.id)===entry)opening.delete(header.id);}).catch(()=>{});
+        } else {
+          entry.waiters.add(waiter);
         }
-        row=await pending;
+        if(!signal) {
+          try{row=await entry.promise;}finally{entry.waiters.delete(waiter);}
+        } else {
+          let onAbort;
+          const aborted=new Promise((_,reject)=>{
+            onAbort=()=>{entry.waiters.delete(waiter);reject(signal.reason);};
+            if(signal.aborted)onAbort();else signal.addEventListener('abort',onAbort,{once:true});
+          });
+          try{row=await Promise.race([entry.promise,aborted]);}
+          finally{entry.waiters.delete(waiter);signal.removeEventListener('abort',onAbort);}
+        }
       }
       const existing=identityHeader(row.journal.session.header);
       if(meta.inherited){
         delete existing.parentSession;delete existing.origin;delete existing.delegationDepth;
       }
       if(!isDeepStrictEqual(existing,identityHeader(header)))throw Error('Application Session identity changed');
-      await row.apply(meta,call,release,signal,first);return row;
+      await row.apply(meta,boundCall,boundRelease,signal,first);return row;
     },
     get(session){return retained.get(session);},
     journal(id){return rows.get(id)?.deref()?.journal;},
     cursor(id){return rows.get(id)?.deref()?.cursor();},
     revision(id){return rows.get(id)?.deref()?.journal.revision??0;},
-    async close(){closed=true;await Promise.allSettled(opening.values());
+    async close(){closed=true;await Promise.allSettled([...opening.values()].map(entry=>entry.promise));
       await Promise.all([...rows.values()].flatMap(reference=>{const row=reference.deref();return row?[row.flush()]:[];}));
       for(const [id,tail] of nativeTails){
         const next=checkpointNativeTail(await storage.read(id),tail);

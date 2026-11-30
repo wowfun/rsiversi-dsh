@@ -118,3 +118,21 @@ test('control baselines authorize receivers and preserve active mirror updates a
   assert.deepEqual(Object.keys((await empty.next()).value.value.projections),[]);await empty.return();
   assert.ok(checks.filter(id=>id==='shared').length>=4);
 });
+
+test('a session watcher triggers intermediate reconstruction only for its own session',async()=>{
+  const service=workbenchControl(()=>{}),life=new AbortController();
+  const snapshot=seq=>({asOfSeq:seq,values:{count:seq}});
+  let calls=0;
+  const intermediate=function*(previous,next){for(let seq=previous.asOfSeq+1;seq<next.asOfSeq;seq++){calls++;yield snapshot(seq);}};
+  const a=service.open('a',snapshot(0)),b=service.open('b',snapshot(0));
+  const stream=service.observeProjections({sessionId:'a'},life.signal);
+  try{
+    assert.equal((await stream.next()).value.type,'ready');
+    b.publish(snapshot(100),intermediate);
+    assert.equal(calls,0,'only A is watched');
+    a.publish(snapshot(3),intermediate);
+    assert.equal(calls,2);
+    assert.deepEqual([(await stream.next()).value.seq,(await stream.next()).value.seq,(await stream.next()).value.seq],[1,2,3]);
+  }finally{await stream.return();life.abort();service.close();}
+  b.publish(snapshot(200),intermediate);assert.equal(calls,2,'closed watchers stop reconstruction');
+});

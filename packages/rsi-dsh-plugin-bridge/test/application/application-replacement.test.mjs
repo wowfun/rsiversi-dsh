@@ -170,7 +170,7 @@ test('replacement retains the old payload and services until admitted work drain
   const f=await fixture(t,{boundary});
   const old=await f.code('probe','v1',implementation('v1'));await f.app.reconcile(f.rows);
   await f.code('probe','v2',implementation('v2'));
-  const lease=await boundary.capture(new AbortController().signal,()=>{});
+  const lease=await boundary.capture(new AbortController().signal);
   const replacing=f.app.reconcile(f.rows);
   try {
     await setImmediate();

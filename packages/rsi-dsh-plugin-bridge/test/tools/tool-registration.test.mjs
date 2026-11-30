@@ -52,8 +52,9 @@ test('an admitted application call retains the original structured withdrawal re
   t.after(async()=>{await ctx.fiber.dispose();await sessions.close();await rm(directory,{recursive:true,force:true});});
   for(const name of ['dsh-session-projection','dsh-system-prompt','dsh-tools'])await ctx.plugin((await load('@deepseek-ai/'+name)).default);
   let calls=0;
-  const definition=tools.defineTool({name:'withdrawn',description:'Withdrawn tool',parameters:{},
+  const makeWithdrawn=()=>tools.defineTool({name:'withdrawn',description:'Withdrawn tool',parameters:{},
     output:{schema:{type:'number'},render:(_,value)=>[{type:'text',text:String(value)}]},execute(){return ++calls;}});
+  const definition=makeWithdrawn();
   const remove=ctx.tools.register(definition),key=randomUUID();
   const listener=await fixtureTools(ctx,{key,generation:randomUUID(),directory,sessions,load});
   const results=[];
@@ -71,16 +72,27 @@ test('an admitted application call retains the original structured withdrawal re
         call_id:randomUUID(),request_sha256:'a'.repeat(64)}};
   };
   const previous=await capture(),call=input(previous);
-  remove();ctx.tools.register(definition);
+  const removeReplacement=ctx.tools.register((remove(),makeWithdrawn()));
   const failed=await post('start',call);
   assert.equal(failed.state,'settled');assert.equal(failed.result.is_error,true);
   assert.equal(failed.result.metadata?.dsh?.error?.code,'UNKNOWN_TOOL');
-  assert.equal(calls,0,'same-name replacement cannot run through the withdrawn selection');
+  assert.equal(calls,0,'distinct same-name replacement cannot run through the withdrawn selection');
   assert.deepEqual(results,[[call.identity.call_id,'UNKNOWN_TOOL']]);
-  await post('release',{view:previous.view});
-  assert.deepEqual(await post('outcome',call),failed,'recovery preserves the original pipeline error');
+  assert.deepEqual(await post('outcome',call),failed,'recovery preserves the original pipeline error while the view is retained');
   assert.equal(results.length,1,'receipt recovery does not notify plugin result observers again');
+  await post('release',{view:previous.view});
+  assert.deepEqual(await post('outcome',call),{state:'unknown'},'releasing the captured view retires its invocation state');
   const current=await capture(),succeeded=await post('start',input(current));
   assert.equal(succeeded.result.is_error,false);assert.equal(succeeded.result.value,1);
   assert.equal(results.length,2);
+  await post('release',{view:current.view});
+  // Re-registering the exact same definition object matches upstream ToolStep.declares(definition).
+  removeReplacement();
+  const restoreSame=ctx.tools.register(definition);
+  const sameCapture=await capture();
+  restoreSame();
+  ctx.tools.register(definition);
+  const reRegistered=await post('start',input(sameCapture));
+  assert.equal(reRegistered.result.is_error,false);assert.equal(reRegistered.result.value,2);
+  await post('release',{view:sameCapture.view});
 });

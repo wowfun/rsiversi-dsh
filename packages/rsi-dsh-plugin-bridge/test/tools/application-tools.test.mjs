@@ -275,16 +275,20 @@ test('original model-dependent activation uses the native request choice instead
     for(const name of ['dsh-session-projection','dsh-system-prompt'])await ctx.plugin((await load('@deepseek-ai/'+name)).default);
     await ctx.plugin(tools.default);
     const {Session}=await load('@deepseek-ai/dsh-session');
-    const agent={id:'selected',ctx,session:Session.create('selected',[],{version:4,id:'selected',cwd:directory,createdAt:0,isSeeded:false}),
-      options:{provider:'stale',model:'unrelated',reasoningEffort:'low'}};
+    const staleSelection={provider:'stale',model:'unrelated',reasoningEffort:'low'};
+    const session=Session.create('selected',[],{version:4,id:'selected',cwd:directory,createdAt:0,isSeeded:false});
+    session.append('model/selection',staleSelection);
+    const agent={id:'selected',ctx,session,options:staleSelection};
+    const {assembleContextFor}=await load('@deepseek-ai/dsh-agent');
+    assert.deepEqual(assembleContextFor(agent).modelSelection,staleSelection);
     const seen=[];
-    for(const model of ['first','second'])ctx.tools.register(tools.defineTool({name:'for_'+model,description:'Selected model tool',parameters:{},
-      output:{schema:{type:'string'},render:(_,value)=>[{type:'text',text:value}]},execute(){return model;}}),{
-      when(context){
-        assert.equal(context.agent,agent);seen.push(context.modelSelection);
-        return context.modelSelection.provider==='native'&&context.modelSelection.model===model&&context.modelSelection.reasoningEffort==='high';
-      },
-    });
+    ctx.systemPrompt.section({name:'selected-model',order:100,text(context){
+      assert.equal(context.agent,agent);seen.push(context.modelSelection);
+      return context.modelSelection.provider==='native'&&context.modelSelection.reasoningEffort==='high'
+        ?`SELECTED_${context.modelSelection.model}`:'';
+    }});
+    ctx.tools.register(tools.defineTool({name:'selected_probe',description:'Selected model tool',parameters:{},
+      output:{schema:{type:'string'},render:(_,value)=>[{type:'text',text:value}]},execute(){return 'ok';}}));
     const sessions=applicationSessions(()=>{throw Error('capture must not infer selection from another native request');});
     const key=randomUUID(),listener=await fixtureTools(ctx,{load,key,generation:randomUUID(),directory,sessions,resolveAgent:async()=>agent});
     t.after(async()=>{await ctx.fiber.dispose();await sessions.close();await rm(directory,{recursive:true,force:true});});
@@ -298,8 +302,9 @@ test('original model-dependent activation uses the native request choice instead
     for(const model of ['first','second']){
       const modelSelection={provider:'native',model,reasoningEffort:'high'};
       const reply=await post({modelSelection});assert.equal(reply.status,200,JSON.stringify(reply.value));
-      assert.deepEqual(reply.value.tools.map(row=>row.definition.name),['for_'+model]);
-      assert.deepEqual(seen.slice(-2),[modelSelection,modelSelection]);
+      assert.deepEqual(reply.value.tools.map(row=>row.definition.name),['selected_probe']);
+      assert.equal(reply.value.instructions,`SELECTED_${model}`);
+      assert.deepEqual(seen.at(-1),modelSelection);
     }
   });
 
@@ -326,7 +331,7 @@ test('native tool capture uses the owned Agent scope and waits for its native wr
   await world.ctx.plugin({inject:['systemPrompt'],apply(ctx){
     ctx.systemPrompt.variable('native_model',context=>{
       assert.equal(context.agent,agent);assert.equal(context.scope,agent);
-      assert.deepEqual([...context.toolSet.view(agent).keys()],['scoped_probe']);
+      assert.deepEqual(context.toolStep.declarations.map(d=>d.name),['scoped_probe']);
       assemblies++;return context.modelSelection.model;
     });
     ctx.systemPrompt.section({name:'scoped-proof',order:101,text:'SCOPED_SYSTEM_{{native_model}}'});
@@ -389,7 +394,7 @@ test('a captured Cordis registration settles once in its own Session and expires
       };
     }
     let post=await open(),calls=0,escaped;
-    const definition=tools.defineTool({name:'session_probe',description:'Return the calling workspace.',
+    const makeDefinition=()=>tools.defineTool({name:'session_probe',description:'Return the calling workspace.',
       parameters:{attempt:{type:'number',required:true}},
       output:{schema:{type:'string'},render:(_,text)=>[{type:'text',text}],presentationMeta:()=>null},
       async execute(_,exec){
@@ -400,6 +405,7 @@ test('a captured Cordis registration settles once in its own Session and expires
         escaped=AsyncLocalStorage.bind(()=>ctx.workingDirectory.ensure(exec.agent));
         return cwd;
       }});
+    let definition=makeDefinition();
     let unregister=ctx.tools.register(definition);
     const capture=async(id,options={})=>{
       const reply=await post('capture',{header:{id,cwd:join(directory,id)},view:randomUUID(),reserved:[],modelSelection:nativeSelection,...options});
@@ -432,7 +438,7 @@ test('a captured Cordis registration settles once in its own Session and expires
     const signal=await entered.promise;
     assert.equal((await post('cancel',{...stale,registration:randomUUID()})).value.accepted,false);
     assert.equal(signal.aborted,false);
-    unregister();unregister=ctx.tools.register(definition);resume.resolve();
+    unregister();definition=makeDefinition();unregister=ctx.tools.register(definition);resume.resolve();
     assert.equal((await starting).value.result.is_error,true);
     assert.equal(calls,0);
     const message={role:'user',id:'native-hook',source:{kind:'post-tool'},content:[{type:'text',text:'first'},{type:'text',text:'second'}]};

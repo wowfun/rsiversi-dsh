@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, copyFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { resolve, join, dirname } from 'node:path';
 import { writePayload } from '../packages/rsi-dsh-cordis/src/archive/payload.mjs';
@@ -44,7 +44,7 @@ for (const name of ['rsi-dsh-cordis', 'rsi-dsh-plugin-bridge']) {
         const bytes = await readFile(join(web, file.path));
         if (bytes.length !== file.bytes || sha256(bytes) !== file.digest) throw new Error('Web package changed after assembly');
         await mkdir(dirname(join(output, file.path)), {recursive:true});
-        await copyFile(join(web, file.path), join(output, file.path));
+        await writeFile(join(output, file.path), bytes);
         manifest.files.push(file);
       }
       manifest.requires.push(...browser.requires);

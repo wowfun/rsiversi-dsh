@@ -61,3 +61,15 @@ test('sidebar search leaves hidden or unlisted messages out, rejects invalid que
   provider.searchSessions=async()=>({items:[],nextCursor:'same'});
   await assert.rejects(controller.search({query:'mark'},signal),{code:'gateway/internal',message:/repeated a continuation/});
 });
+
+test('child conversations take no sidebar search slot',async()=>{
+  const {searchSessionMessages}=await import('../../src/workbench/session-search.mjs');
+  class RemoteError extends Error {constructor(code,message){super(code+': '+message);}}class SessionQueryError extends Error {}
+  const provider={
+    async listSessions(){return [{header:{id:'child',cwd:'/w',origin:'subagent'}},{header:{id:'ordinary',cwd:'/w'}}];},
+    async searchSessions({cursor}){return cursor?{items:[hit('ordinary')]}:{items:[hit('child')],nextCursor:'next'};},
+  };
+  assert.deepEqual(await searchSessionMessages(provider,'q',signal,{RemoteError,SessionQueryError,
+    SESSION_SEARCH_RESULT_LIMIT:1,SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS:80}),
+  {items:[{sessionId:'ordinary',snippet:'ordinary'}],hasMore:false});
+});

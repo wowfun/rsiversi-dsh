@@ -1,4 +1,5 @@
 import {once} from 'node:events';
+import {orderedOperations} from '../application/sessions.mjs';
 import {readWorkspaceBaseline,workspaceView} from './workspace-registry.mjs';
 import {isDeepStrictEqual} from 'node:util';
 
@@ -75,10 +76,11 @@ export function workspaceController(TypertRemoteService,scope,RemoteError) {
     scope.workspaceMetadata?.pinned(result.pinnedSessionIds);
     return {pinnedSessionIds:result.pinnedSessionIds};
   }
-  let archiveTail=Promise.resolve();
-  function serializeArchive(operation){
-    const result=archiveTail.then(operation);
-    archiveTail=result.catch(()=>{});
+  const inSessionArchive=orderedOperations();
+  let commitTail=Promise.resolve();
+  function commitArchive(operation){
+    const result=commitTail.then(operation);
+    commitTail=result.catch(()=>{});
     return result;
   }
   return class extends TypertRemoteService {
@@ -115,7 +117,7 @@ export function workspaceController(TypertRemoteService,scope,RemoteError) {
       }
     }
     archiveSession({sessionId,stopActivity=false},signal){
-      return serializeArchive(async()=>{
+      return inSessionArchive([sessionId],async()=>{
         const request={sessionId};
         const unknown=()=>new RemoteError('session/not-found','Unknown Session',request);
         const active=activity=>new RemoteError('workspace/session-active','Session has active work',{sessionId,activity});
@@ -127,10 +129,13 @@ export function workspaceController(TypertRemoteService,scope,RemoteError) {
           const activity=mergeActivity(reported,state.activity);
           if(activity.length)throw active(activity);
         }
-        const result=await scope.workspace({type:'archive',session:sessionId,stop_activity:stopActivity},signal);
+        const result=await commitArchive(async()=>{
+          const reply=await scope.workspace({type:'archive',session:sessionId,stop_activity:stopActivity},signal);
+          if(reply.status==='applied')scope.workspaceMetadata?.archived(reply.archivedSessionIds,sessionId);
+          return reply;
+        });
         if(result.status==='unknown')throw unknown();
         if(result.status==='ready')throw active(result.activity);
-        scope.workspaceMetadata?.archived(result.archivedSessionIds,sessionId);
         if(result.changed){
           if(stopActivity){
             try {await this.ctx.parallel('workspace/session-stop',request);}
@@ -143,12 +148,14 @@ export function workspaceController(TypertRemoteService,scope,RemoteError) {
       });
     }
     unarchiveSession({sessionId},signal){
-      return serializeArchive(async()=>{
+      return inSessionArchive([sessionId],async()=>{
         const state=await scope.workspace({type:'archive_activity',session:sessionId},signal);
         if(state.status==='applied')await this.ctx.parallel('workspace/session-unarchiving',{sessionId});
-        const {archivedSessionIds}=await scope.workspace({type:'unarchive',session:sessionId},signal);
-        scope.workspaceMetadata?.archived(archivedSessionIds);
-        return {archivedSessionIds};
+        return commitArchive(async()=>{
+          const {archivedSessionIds}=await scope.workspace({type:'unarchive',session:sessionId},signal);
+          scope.workspaceMetadata?.archived(archivedSessionIds);
+          return {archivedSessionIds};
+        });
       });
     }
     pinSession({sessionId},signal){return setPin(sessionId,true,signal);}

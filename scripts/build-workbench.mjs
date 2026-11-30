@@ -1,14 +1,21 @@
-import { readFile, writeFile, mkdir, readdir, copyFile } from 'node:fs/promises';
+import { access, readFile, writeFile, mkdir, readdir, copyFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
-// The producer receives an independently built matching Worker/WASM bundle. It
-// rebuilds the complete document against the same family and React, then renews
-// the bundle's receipt. This is source SDK acceptance, not a published SDK claim.
+// Historical React source-SDK workbench producer. Current RSIversi checkouts
+// ship the zero-WASM static launcher and consume `build-market-document.mjs`.
 const [rsi, cohort, base, output] = process.argv.slice(2).map(path => resolve(path));
 if (!output) throw new Error('Usage: build-workbench.mjs RSI_SOURCE INSTALLED_COHORT BASE_BUNDLE EMPTY_OUTPUT');
+for (const required of ['apps/web/src/document-plugins.tsx', 'apps/web/src/workbench-root.tsx', 'apps/web/vite.config.mjs']) {
+  await access(join(rsi, required)).catch(() => {
+    throw new Error(
+      `Historical React SDK entry "${required}" is absent in "${rsi}". ` +
+      'Current RSIversi hosts ship the static launcher and market workbench; use scripts/build-market-document.mjs instead.',
+    );
+  });
+}
 await mkdir(output, { recursive: true });
 if ((await readdir(output)).length) throw new Error('Output must be empty');
 for (const name of await readdir(base)) await copyFile(join(base, name), join(output, name));

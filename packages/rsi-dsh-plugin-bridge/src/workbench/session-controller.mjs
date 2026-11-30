@@ -3,14 +3,14 @@ import {resolve} from 'node:path';
 import {updateQueue} from './queue.mjs';
 import {searchSessionMessages} from './session-search.mjs';
 import {observeSessionEvents} from './event-stream.mjs';
-import {observeSessionState,readSessionState} from './session-state.mjs';
+import {observeSessionState,readSessionState,waitSessionState} from './session-state.mjs';
 
 /** Use the release's generated session codec and dispatch machinery. */
-export function sessionSummary(ctx,{id,cwd,updatedAt,blank,running,parent,projections}) {
+export function sessionSummary(ctx,{id,cwd,updatedAt,blank,running,parent,subagent,projections}) {
   return {sessionId:id,cwd,updatedAt,blank,running,formatStatus:'current',
     agentAvailable:!!ctx.get('agents')?.get(id),
     ...(projections?{projections}:{}),
-    ...(parent?{parentSessionId:parent,origin:'subagent'}:{})};
+    ...(parent?{parentSessionId:parent,...(subagent?{origin:'subagent'}:{})}:{})};
 }
 
 // DSH gives an explicit wire ID precedence over the first structured argument.
@@ -32,13 +32,15 @@ export function sessionController({TypertRemoteService,RemoteError,principalOf,c
   const childOwned=id=>new RemoteError('session/agent-busy',`session "${id}" is owned by subagent routing`,
     {reason:'use subagent delivery for this child session'});
   function ordinary(agent) {
-    if(agent.session.header.origin==='subagent')throw childOwned(agent.id);
+    if(agent.session.header?.origin==='subagent')throw childOwned(agent.id);
     return agent;
   }
   async function resumeOrdinary(id,signal) {
-    const meta=await history.metadata(id,signal,true);
-    if(!meta)throw new RemoteError('session/not-found',`session "${id}" not found`,{sessionId:id});
-    if(meta.plugin_child_depth!==undefined || (meta.inherited&&(await history.snapshot(meta)).header.origin==='subagent'))throw childOwned(id);
+    if(history) {
+      const meta=await history.metadata(id,signal,true);
+      if(!meta)throw new RemoteError('session/not-found',`session "${id}" not found`,{sessionId:id});
+      if(meta.plugin_child_depth!==undefined || (meta.inherited&&(await history.snapshot(meta)).header.origin==='subagent'))throw childOwned(id);
+    }
     return activate(id,signal);
   }
   const lookup=(id,registry=false)=>scope.lookupAgent(id,resumeOrdinary,registry).then(ordinary);
@@ -247,6 +249,9 @@ export function sessionController({TypertRemoteService,RemoteError,principalOf,c
       const open=stop=>observeSessionState(this.ctx,sessionId,stop,
         readSignal=>readSessionState(this.ctx,history,RemoteError,sessionId,readSignal));
       return this.readerAccess?scope.observeStream(open,signal):open(signal);
+    }
+    wait(request,signal) {
+      return this.read(stop=>waitSessionState(this.ctx,history,RemoteError,request,stop),signal);
     }
     observeEvent({address},signal) {
       return observeSessionEvents(this.ctx,address.kind==='subagent'?address.childSessionId:address.sessionId,signal,{RemoteError,Deque});

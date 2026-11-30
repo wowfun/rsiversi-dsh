@@ -7,7 +7,7 @@ import {serveApplication,drainsOnCancel} from '../../src/application/entry.mjs';
 
 test('a view callback cannot await a mutation that needs its own release',async()=>{
   const boundary=requestBoundary(),stop=new AbortController();
-  const lease=await boundary.capture(new AbortController().signal,()=>{});
+  const lease=await boundary.capture(new AbortController().signal);
   let settled=false;
   const work=lease.run(()=>{lease.release();return boundary.run(()=>assert.fail('self mutation ran'),stop.signal);});
   work.then(()=>{settled=true;},()=>{settled=true;});
@@ -42,7 +42,7 @@ test('real worker and carrier keep a slow cancelled stage alive while ping remai
 
 test('queued mutation cancellation settles before leases drain without overtaking prior mutations',async()=>{
   const boundary=requestBoundary(),gate=Promise.withResolvers(),events=[];
-  const lease=await boundary.capture(new AbortController().signal,()=>{});
+  const lease=await boundary.capture(new AbortController().signal);
   const first=boundary.run(async()=>{events.push('first');await gate.promise;});
   const stop=new AbortController();
   const cancelled=boundary.run(()=>assert.fail('cancelled mutation ran'),stop.signal);
@@ -56,23 +56,24 @@ test('queued mutation cancellation settles before leases drain without overtakin
   } finally {lease.release();gate.resolve();await boundary.close();}
 });
 
-test('shutdown releases every lease even when a selection disposer throws',async()=>{
-  const boundary=requestBoundary(),disposed=[];
-  await boundary.capture(new AbortController().signal,()=>{disposed.push('bad');throw Error('dispose failure');});
-  const good=await boundary.capture(new AbortController().signal,()=>disposed.push('good'));
-  await assert.rejects(boundary.close(),/dispose failure|selection disposal/);
-  assert.equal(good.signal.aborted,true);assert.deepEqual(disposed,['bad','good']);
+test('ordinary release ends the lease without a selection disposer',async()=>{
+  const boundary=requestBoundary();
+  const lease=await boundary.capture(new AbortController().signal);
+  lease.release();lease.release();
+  assert.equal(lease.signal.aborted,true);
+  assert.equal(await boundary.run(()=>42),42,'released lease must not block mutations');
+  await boundary.close();
 });
 
 test('release waits for admitted callbacks, and nested mutations share the owner',async()=>{
   const boundary=requestBoundary(),body=Promise.withResolvers(),events=[];
-  const lease=await boundary.capture(new AbortController().signal,()=>events.push('dispose'));
+  const lease=await boundary.capture(new AbortController().signal);
   const running=lease.run(async()=>{await body.promise;events.push('body');});
   const changing=boundary.run(()=>boundary.run(()=>events.push('change')));
   lease.release();assert.equal(lease.signal.aborted,true);
   await Promise.resolve();assert.deepEqual(events,[]);
   body.resolve();await running;await changing;
-  assert.deepEqual(events,['body','dispose','change']);
+  assert.deepEqual(events,['body','change']);
   await boundary.close();
 });
 
@@ -80,23 +81,23 @@ test('blocked capture cancels without holding a view or cancelling the mutation'
   const boundary=requestBoundary(),body=Promise.withResolvers(),entered=Promise.withResolvers();
   const changing=boundary.run(async()=>{entered.resolve();await body.promise;});
   await entered.promise;
-  const stop=new AbortController(),capturing=boundary.capture(stop.signal,()=>assert.fail('never admitted'));
+  const stop=new AbortController(),capturing=boundary.capture(stop.signal);
   stop.abort();await assert.rejects(capturing,{name:'AbortError'});
   body.resolve();await changing;
-  const next=await boundary.capture(new AbortController().signal,()=>{});next.release();
+  const next=await boundary.capture(new AbortController().signal);next.release();
   await boundary.close();
 });
 
 test('shutdown cancels old work and pending changes without admitting another capture',async()=>{
   const boundary=requestBoundary(),body=Promise.withResolvers(),events=[];
-  const lease=await boundary.capture(new AbortController().signal,()=>events.push('dispose'));
+  const lease=await boundary.capture(new AbortController().signal);
   const running=lease.run(()=>body.promise);
   const changing=boundary.run(()=>assert.fail('closed mutation'));
   const rejected=assert.rejects(changing,{name:'AbortError'});
   const closing=boundary.close();assert.equal(lease.signal.aborted,true);
   await assert.rejects(boundary.run(()=>assert.fail('new mutation after close')),{name:'AbortError'});
-  await assert.rejects(boundary.capture(new AbortController().signal,()=>{}),{name:'AbortError'});
+  await assert.rejects(boundary.capture(new AbortController().signal),{name:'AbortError'});
   assert.deepEqual(events,[]);
   body.resolve();await running;await rejected;await closing;
-  assert.deepEqual(events,['dispose']);
+  assert.deepEqual(events,[]);
 });

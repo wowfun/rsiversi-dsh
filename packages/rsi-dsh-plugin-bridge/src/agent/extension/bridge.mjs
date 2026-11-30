@@ -115,6 +115,17 @@ export async function createBridge({ cohortRoot, cohortLoader, configuration, re
       steer(message) { if (!record.active) throw new Error('steer outside transaction'); record.active.inputs.push({ kind: 'steer', message }); },
     };
   }
+  /** Each Agent object, including the replacement after a mirror restore,
+   * enters the upstream lifecycle once before its tools are captured. Plugins
+   * such as Plan key eligibility by Agent identity on `agent/created`. */
+  async function live(record) {
+    const owner = agent(record);
+    if (record.announced !== owner) {
+      record.announced = owner;
+      await ctx.serial('agent/created', { agent: owner, source: record.session.seq ? 'resume' : 'startup' });
+    }
+    return owner;
+  }
   async function syncHistory(record, operation, horizon) {
     if (!Number.isSafeInteger(horizon) || horizon < record.mapping.factCursor) throw new Error('invalid captured history horizon');
     if (horizon === record.mapping.factCursor) return;
@@ -147,7 +158,7 @@ export async function createBridge({ cohortRoot, cohortLoader, configuration, re
       const record = get(id), release = await record.lane.acquire();
       try {
         if (record.staged) throw new Error('canonical receipt required before schema selection');
-        const owner = agent(record);
+        const owner = await live(record);
         const toolStep = captureStep(owner);
         return toolStep.declarations.map(definition => tools.projectToolSchema(definition, true));
       } finally { release(); }
@@ -158,8 +169,12 @@ export async function createBridge({ cohortRoot, cohortLoader, configuration, re
         mutations.reserveToolOutput(record,operation);
         const callId = record.mapping.calls.find(call => call.effect === operationId)?.id ?? operationId;
         operation.observedThrough = record.session.seq; operation.callId = callId;
-        const owner = agent(record);
-        const toolStep = captureStep(owner);
+        const owner = await live(record);
+        // Execute against the exact definitions offered to the model for this
+        // Step; a replaced or withdrawn entry then fails as UNKNOWN_TOOL.
+        const step = record.step;
+        const toolStep = step?.agent === owner && step.turn === record.mapping.turnId && step.step === record.mapping.stepId
+          ? step.toolStep : captureStep(owner);
         if (!toolStep.declarations.some(def => def.name === name)) throw new Error('tool not admitted for this Step');
         const result=await activeTool.run(operation,()=>executeTool({agent:owner, callId, name, arguments:args, toolStep, signal:operation.signal}));
         if(operation.inputs.some(input=>input.kind!=='inject'))throw Error('Tool steering requires native interrupt admission');
@@ -173,7 +188,7 @@ export async function createBridge({ cohortRoot, cohortLoader, configuration, re
       return stage(id, operationId, async (record, operation) => {
         if (factHorizon !== undefined) await syncHistory(record, operation, factHorizon);
         const line = `/${name}${rawInput && !/^[\t\n\r ]/.test(rawInput) ? ' ' : ''}${rawInput}`;
-        const execution = await ctx.commands.execute(agent(record),line,[],operation.signal);
+        const execution = await ctx.commands.execute(await live(record),line,[],operation.signal);
         if (!execution) throw new Error('unknown command');
         return execution.result;
       }, signal);
@@ -185,16 +200,22 @@ export async function createBridge({ cohortRoot, cohortLoader, configuration, re
           if (record.mapping.turnId !== captured.turn_id || record.mapping.stepId !== captured.step_id)
             throw Error('prepared Step is outside captured history');
         }
-        const owner = agent(record);
-        const toolStep = captureStep(owner);
-        const assembly = await ctx.systemPrompt.assemble({ ...agents.assembleContextFor(owner, operation.signal), modelSelection, toolStep });
+        const owner = await live(record);
+        let toolStep = captureStep(owner);
+        let assembly = await ctx.systemPrompt.assemble({ ...agents.assembleContextFor(owner, operation.signal), modelSelection, toolStep });
         const rows = captured ? await claimedRows(record.session, record.mapping, async seq => {
           let fact;
           await readHistory(request, {session_id:id,operation_id:operationId}, seq-1, seq, value=>{fact=value;}, operation.signal);
           return fact;
         }, previous) : [];
+        const seqBefore = record.session.seq;
         const decision = await prepareRows({ ctx, agent: owner, rows, previous,
           modelSelection, assembly, signal: operation.signal }, {agentEvents: agents.agentEvents, runtimeContext});
+        if (decision.kind !== 'reject' && record.session.seq !== seqBefore) {
+          toolStep = captureStep(owner);
+          assembly = await ctx.systemPrompt.assemble({ ...agents.assembleContextFor(owner, operation.signal), modelSelection, toolStep });
+        }
+        record.step = { agent: owner, turn: record.mapping.turnId, step: record.mapping.stepId, toolStep };
         return { prompts: assembly.sections, instructions: prompt.renderPrompt(assembly), decision,
           tools: toolStep.declarations.map(def => def.name) };
       }, signal);

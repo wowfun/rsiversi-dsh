@@ -60,11 +60,8 @@ export async function createExtension({ cohortRoot, cohortLoader, configuration,
     if (method === 'agent.fork.release') { bridge.forks.release(args.operation_id); return null; }
     if (method === 'session.load') { await bridge.load(args); return null; }
     if (method === 'session.project') return bridge.project(args.sessionId);
-    if (method === 'tools.describe') return bridge.describe(args.sessionId);
-    if (method === 'session.flush') return bridge.flush(args.sessionId, args.cursor);
     if (method === 'tool.execute') return bridge.tool(args.sessionId, args.operationId, args.name, args.arguments, signal);
     if (method === 'command.execute') return bridge.command(args.sessionId, args.operationId, args.name, args.input, signal);
-    if (method === 'step.prepare') return bridge.beforeStep(args.sessionId, args.operationId, signal);
     if (method === 'operation.receipt') return await bridge.receipt(args.sessionId, args.operationId, args.token, args.outcome, args.revision) ?? null;
     if (method === 'operation.abandon') { await bridge.abandon(args.sessionId, args.operationId); return null; }
     throw new Error('unsupported bridge method');

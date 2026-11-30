@@ -22,7 +22,12 @@ export async function updateQueue({sessionId,itemId,action},inbox,history,Remote
       if(!pending||pending.nativeId!==nativeId)throw missing();
       if(pending.kind!=='durable')throw error;
     }
-    if(pending.kind==='draft') {await history.queueItem(sessionId,itemId,signal);return source;}
+    if(pending.kind==='draft') {
+      // The discard is committed. Mirror reconciliation must not turn it into a
+      // reported failure or keep the caller's upload binding alive.
+      history.queueItem(sessionId,itemId).catch(()=>{});
+      return source;
+    }
   }
   let mutation;
   switch(action.kind) {

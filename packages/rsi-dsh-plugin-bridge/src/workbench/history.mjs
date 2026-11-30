@@ -22,16 +22,28 @@ function childCatalog(projected,native) {
   return [...projected,...native.filter(child=>!known.has(child.id))];
 }
 
-/** Page boundaries follow the release controller's message and turn coordinates. */
+const CONTROL_SPAN_FACTOR=32;
+const CONTROL_TYPES=new Set(['model/selection','agent-preset/selected','goal/change','plan/mode',
+  'agent/inbox/spliced','workspace-root/change','session/title']);
+
+/** Page boundaries follow the release controller's message and turn coordinates, bounding control-only runs. */
 function pageOf(session,api,end,{max,window}) {
-  let start=0,messages=0,turns=0;
+  let start=0,messages=0,turns=0,controls=0;
+  const maxControls=Math.max(max*CONTROL_SPAN_FACTOR,CONTROL_SPAN_FACTOR);
   for(let i=end-1;i>=0;i--) {
     const event=session.eventAt(i);
     if(window && event.type==='turn/start' && ++turns>=window.minTurns && messages>=window.minMessages) {start=i;break;}
-    if(!['user/message','assistant/message'].includes(event.type)||!api.isAppendSurfaceEvent(event))continue;
-    if(++messages>=max) {
+    if(['user/message','assistant/message'].includes(event.type)&&api.isAppendSurfaceEvent(event)) {
+      if(++messages>=max) {
+        start=event.seq;
+        for(const source of event.sourceEventSeqs??[])start=Math.min(start,source);
+        break;
+      }
+      continue;
+    }
+    if(!window && CONTROL_TYPES.has(event.type) && ++controls>=maxControls) {
       start=event.seq;
-      for(const source of event.sourceEventSeqs??[])start=Math.min(start,source);
+      for(let j=i;j<end;j++)for(const source of session.eventAt(j).sourceEventSeqs??[])start=Math.min(start,source);
       break;
     }
   }
@@ -241,6 +253,19 @@ export function workbenchHistory({ctx,api,llm,RemoteError,read,release:releaseRe
       return {kind:'sequenced',...await view.projections()};
     },
     observeProjections:live.observeProjections,
+    async assistantOutput(sessionId,afterSeq,throughSeq,maxMessages,signal) {
+      const {session}=await open({address:{kind:'session',sessionId}},signal);
+      if(throughSeq>session.seq-1)
+        throw new RemoteError('gateway/internal','Session history no longer covers the wait cursor',{});
+      const records=[];
+      for(let i=throughSeq;i>afterSeq;i--) {
+        const event=session.eventAt(i);
+        if(event.type!=='assistant/message'||!api.isAppendSurfaceEvent(event))continue;
+        if(records.length===maxMessages)return {records,truncated:true};
+        records.push({type:'event',event});
+      }
+      return {records,truncated:false};
+    },
     async page(request,signal) {
       const window=windowOf(request);
       const {session}=await open(request,signal);

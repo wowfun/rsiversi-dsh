@@ -26,6 +26,7 @@ id = "market-application"
 plugin = "rsi.web.application"
 [steps.config]
 profile = ${quote(profile)}
+dsh_runtime = true
 host_desktop = true
 tools = true
 deepseek_request_fields = true

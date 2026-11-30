@@ -97,8 +97,8 @@ Market profiles use the published DSH runtime's version and public package
 exports. For comparison with RSIversi use the DSH and vendor archives built
 from the same checkout as its Web control. The npm release tag and the
 comparison checkout can share a version while containing different code.
-The RSIversi Web comparison currently uses DSH commit
-`4b399c39a6d1479cd84ca591b4d7c88e24d38a96` (package version `0.2.3-alpha.2`).
+The RSIversi Web comparison uses DSH commit
+`841f76d3c5` (package version `0.2.3-alpha.3`).
 Build the market runtime and the Agent reference's browser support from that
 checkout when comparing their behavior.
 The Agent reference producer uses the upstream `build:artifacts` target.
@@ -684,8 +684,8 @@ and result identity. A repeated start in the same view returns its current state
 HTTP replies can be queried or cancelled there without repeating the plugin body.
 The original DSH pipeline detaches plugin results. The same materialized result,
 including deferred messages and the concludesTurn marker, remains available until
-the Host releases the view. Release cancels pending bodies and the selection drains
-their callbacks before disposal. After Worker loss the only durable outcome is the
+the Host releases the view. Release cancels pending bodies and the request boundary
+drains their callbacks. After Worker loss the only durable outcome is the
 ToolResult in native session history. An unfinished call has an unknown outcome.
 Parallel-safe calls execute concurrently in each session batch.
 When policy prevents a native body from starting, the refusal frame carries
@@ -1164,11 +1164,11 @@ selection before publishing installed package links or enabling a bundle.
 
 Original Tool execution observes its captured ToolStarted prefix before the plugin body. The recorded model call id is passed to the DSH execution pipeline; its invocation precedes any todo/write event in the same atomic settlement. A monotonic DSH guard binds exactly one root execution to the admitted agent, tool, arguments and call id. The Agent adapter stages a finalized tool error with its hook events and contexts. A tool outside the admitted Step or a displaced human question remains a rejected transaction.
 
-A resolved tool view belongs to its initiating Agent. A visible definition
-remains eligible only while its exact registration is still visible in that
-scope. Disposing a view withdraws its calls. Removing and registering the
-same definition object creates a new occurrence. An outstanding call checks
-this at the original registry's final lookup, including after async hooks.
+A resolved tool view belongs to its initiating Agent. A step declares the exact
+`ToolDefinition` objects captured when the step was prepared (`ToolStep.declares`).
+Releasing a view withdraws its calls. Withdrawing a definition or replacing it
+with a different `ToolDefinition` object fails unstarted calls from that step as
+`UNKNOWN_TOOL` at the original pipeline's lookup, including after async hooks.
 
 The Agent catalog uses protocol 6 and carries ordinary command descriptors,
 including explicit composer input metadata from the original DSH command. A

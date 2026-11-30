@@ -79,7 +79,7 @@ integration('canonical request headers restore Plan narration and resolve exact 
   facts.push(prepared(5, []), { ...intent, seq: 6, timestamp_ms: 21, effect_id: 'model-two', evidence: referenced });
   referenced.tools.sha256 = '0'.repeat(64);
   stage = await prepare('bad-evidence');
-  assert.equal(stage.kind, 'rejected'); assert.match(stage.diagnostic, /digest mismatch/);
+  assert.equal(stage.kind, 'rejected'); assert.match(stage.diagnostic, /differs from original/);
   assert.deepEqual(bridge.canonical('session-one'), saved);
   referenced.tools.sha256 = evidence.tools.sha256;
   stage = await prepare('step-three');
@@ -356,4 +356,129 @@ integration('unfinished loads pin capacity until explicitly aborted', async t =>
   bridge.beginAgentLoad({ reload: false, session_id: 'after-abort', created_at: 0, revision: 0, count: 0 });
   await bridge.finishAgentLoad({ session_id: 'after-abort', checkpoint: null });
   assert.equal(bridge.canonical('after-abort').events.length, 0);
+});
+
+integration("A2: standalone Agent pins the prepared ToolStep across model generation and rejects same-name replacement", async t => {
+  let v1Calls = 0, v2Calls = 0;
+  let replaceTool;
+  const plugin = {
+    name: "dynamic-sample-tool",
+    inject: ["tools"],
+    apply(ctx) {
+      const def1 = {
+        name: "sample_dynamic",
+        description: "v1 schema",
+        parameters: { type: "object", properties: { oldField: { type: "string" } }, additionalProperties: false },
+        output: { schema: { type: "string" }, render: (_, value) => [{ type: "text", text: value }] },
+        async execute() { v1Calls++; return "v1"; },
+      };
+      const remove1 = ctx.tools.register(def1);
+      replaceTool = () => {
+        remove1();
+        ctx.tools.register({
+          name: "sample_dynamic",
+          description: "v2 schema",
+          parameters: { type: "object", properties: { newField: { type: "number" } }, additionalProperties: false },
+          output: { schema: { type: "string" }, render: (_, value) => [{ type: "text", text: value }] },
+          async execute() { v2Calls++; return "v2"; },
+        });
+      };
+    },
+  };
+  const facts = [
+    { seq: 1, timestamp_ms: 10, type: "turn_accepted", turn_id: "turn-a", text: "Run dynamic" },
+    { seq: 2, timestamp_ms: 11, type: "step_started", turn_id: "turn-a", step_id: "step-a" },
+  ];
+  const request = async (_method, args) => {
+    const next = facts.find(fact => fact.seq > args.after_seq);
+    const json = JSON.stringify(next ? [next] : []);
+    return { through_seq: next?.seq ?? args.after_seq, offset: 0, next_offset: Buffer.byteLength(json), total_bytes: Buffer.byteLength(json), json };
+  };
+  const { loadCohort } = await import("rsi-dsh-cordis/cohort");
+  const bridge = await setup(t, {
+    request,
+    configuration: { format: 1, plugins: ["dynamic-sample-tool"] },
+    cohortLoader: async root => {
+      const base = await loadCohort(root);
+      return { ...base, import: name => name === "dynamic-sample-tool" ? Promise.resolve(plugin) : base.import(name) };
+    },
+  });
+  await bridge.load({ ...canonical(), header: { ...canonical().header, id: "session-two" } });
+  const prepA = await bridge.agentBeforeStep({
+    model_selection: { model: { deployment: "fixture", model: "test" } },
+    session_id: "session-one", operation_id: "prep-a", turn_id: "turn-a", step_id: "step-a", fact_horizon: 2,
+    tools: ["sample_dynamic"],
+  });
+  assert.equal(prepA.kind, "staged");
+  assert.ok(prepA.tools.includes("sample_dynamic"));
+  await bridge.receipt("session-one", "prep-a", prepA.token, "committed", 1);
+
+  // Replace tool with v2 while session-one is mid-step, then prepare session-two with v2:
+  replaceTool();
+  const prepB = await bridge.agentBeforeStep({
+    model_selection: { model: { deployment: "fixture", model: "test" } },
+    session_id: "session-two", operation_id: "prep-b", turn_id: "turn-a", step_id: "step-a", fact_horizon: 2,
+    tools: ["sample_dynamic"],
+  });
+  assert.equal(prepB.kind, "staged");
+  await bridge.receipt("session-two", "prep-b", prepB.token, "committed", 1);
+
+  const callA = await bridge.agentTool({
+    session_id: "session-one", operation_id: "call-a", name: "sample_dynamic",
+    arguments: { kind: "inline", value: { newField: 42 } },
+  });
+  assert.equal(callA.kind, "staged");
+  assert.equal(callA.result.value.is_error, true);
+  assert.equal(callA.result.value.metadata?.dsh?.error?.code, "UNKNOWN_TOOL");
+  assert.equal(v1Calls, 0);
+  assert.equal(v2Calls, 0, "withdrawn v1 step must not invoke v2 definition");
+
+  const callB = await bridge.agentTool({
+    session_id: "session-two", operation_id: "call-b", name: "sample_dynamic",
+    arguments: { kind: "inline", value: { newField: 42 } },
+  });
+  assert.equal(callB.kind, "staged");
+  assert.equal(callB.result.value.is_error, false);
+  assert.equal(callB.result.value.value, "v2");
+  assert.equal(v2Calls, 1);
+});
+
+integration("A3: active Plan keeps exit_plan_mode across canonical reload and restart while inactive Plan omits it", async t => {
+  const facts = [
+    { seq: 1, timestamp_ms: 10, type: "turn_accepted", turn_id: "turn-1", text: "Draft a plan" },
+    { seq: 2, timestamp_ms: 11, type: "step_started", turn_id: "turn-1", step_id: "step-1" },
+  ];
+  const request = async (_method, args) => {
+    const next = facts.find(fact => fact.seq > args.after_seq);
+    const json = JSON.stringify(next ? [next] : []);
+    return { through_seq: next?.seq ?? args.after_seq, offset: 0, next_offset: Buffer.byteLength(json), total_bytes: Buffer.byteLength(json), json };
+  };
+  const bridge = await setup(t, { request, ask: async () => ({ answers: [{ id: "plan-review", selected: ["Approve"] }] }) });
+  await bridge.load({ ...canonical(), header: { ...canonical().header, id: "inactive-plan" } });
+
+  const inactiveStep = await bridge.agentBeforeStep({
+    model_selection: { model: { deployment: "fixture", model: "test" } },
+    session_id: "inactive-plan", operation_id: "inactive-prep", turn_id: "turn-1", step_id: "step-1", fact_horizon: 2,
+    tools: ["todo_write", "exit_plan_mode"],
+  });
+  assert.equal(inactiveStep.kind, "staged");
+  assert.ok(!inactiveStep.tools.includes("exit_plan_mode"), "never-entered Plan must not declare exit_plan_mode");
+
+  await commit(bridge, await bridge.command("session-one", "plan-on", "plan"), 1);
+  const reloaded = bridge.canonical("session-one");
+  await bridge.load(reloaded);
+  const activeStep = await bridge.agentBeforeStep({
+    model_selection: { model: { deployment: "fixture", model: "test" } },
+    session_id: "session-one", operation_id: "active-prep", turn_id: "turn-1", step_id: "step-1", fact_horizon: 2,
+    tools: ["todo_write", "exit_plan_mode"],
+  });
+  assert.equal(activeStep.kind, "staged");
+  assert.ok(activeStep.tools.includes("exit_plan_mode"), "reloaded active Plan must declare exit_plan_mode");
+  await bridge.receipt("session-one", "active-prep", activeStep.token, "committed", 2);
+
+  const restarted = await createBridge({ cohortRoot, request, ask: async () => ({ answers: [{ id: "plan-review", selected: ["Approve"] }] }) });
+  t.after(() => restarted.close());
+  await restarted.load(bridge.canonical("session-one"));
+  const exited = await restarted.tool("session-one", "exit-after-restart", "exit_plan_mode", { plan: "# Plan\n1. Verify reload." });
+  assert.deepEqual(exited.payload.pendingIntent, { active: false, narrate: false, causeIdentity: "exit-after-restart" });
 });

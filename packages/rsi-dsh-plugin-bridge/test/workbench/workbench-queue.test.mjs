@@ -62,3 +62,11 @@ test('only a committed removal releases the original prompt upload binding',asyn
   assert.deepEqual(await controller.updateQueue(request),{accepted:true});
   assert.deepEqual(retired,[[agent,source.rpcId]]);
 });
+
+test('a committed draft discard succeeds even when mirror reconciliation fails',async()=>{
+  let reads=0,discarded;
+  const result=await change({kind:'remove'},{async discardDraft(id,ids){discarded=[id,ids];}},
+    async()=>{if(++reads===1)return {...entry,kind:'draft'};throw Error('secondary read failed');});
+  assert.equal(result,source);assert.deepEqual(discarded,['s',['generation']]);
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,2);
+});

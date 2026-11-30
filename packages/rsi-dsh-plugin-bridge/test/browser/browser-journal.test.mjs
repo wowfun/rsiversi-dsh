@@ -17,6 +17,12 @@ test('bounded tail and backward pages retain their captured segment cut', async 
   assert.equal(calls.length, 17);
   assert.deepEqual((await journal.page(head, 4, 1)).entries, [{seq:3, type:'recorded'}]);
   assert.equal((await journal.page(head, 1, 1)).hasMore, false);
+  const beforeAppend = calls.length;
+  segments.push({first: 20, count: 1, sha256: '20'});
+  const nextHead = await journal.head();
+  const nextPage = await journal.page(nextHead);
+  assert.deepEqual(nextPage.entries.map(event => event.seq), Array.from({length:16}, (_, n) => n + 5));
+  assert.deepEqual(calls.slice(beforeAppend), ['head', '20'], 'tail refresh reuses unchanged cached segments');
 });
 
 test('retirement and wrong Session replies cannot publish journal bytes', async () => {

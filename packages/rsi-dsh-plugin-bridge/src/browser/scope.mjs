@@ -111,18 +111,34 @@ export class BrowserScope {
     this.conversation.activate('tool-todo-history');
     this.chat = this.conversation.target('chat');
     this.todos = this.conversation.target('tool-todo-history');
-    this.ready = true;
   }
   entry(name, key) {
     const entry = this.core.entriesOfSlot(name).find(entry => key === undefined || entry.options.key === key);
     if (!entry) throw new Error(`Original browser seat unavailable: ${name}/${key}`);
     return entry;
   }
+  turnMap(feed = this.feed.getSnapshot()) {
+    if (this.cachedTurns?.revision === feed.revision && this.cachedTurns.session === this.owner.view.session)
+      return this.cachedTurns.map;
+    const map = new Map();
+    for (const { event } of feed.entries) {
+      if (event.type === 'turn/start' && event.data.rsi?.session === this.owner.view.session && event.data.rsi?.turn !== undefined)
+        map.set(event.data.rsi.turn, event.data.turn);
+    }
+    this.cachedTurns = { revision: feed.revision, session: this.owner.view.session, map };
+    return map;
+  }
   update(owner) {
     this.owner = owner;
     const checkpoint = owner.view.projections?.entries.find(entry => entry.producer === 'rsi.extension.view')?.content.value;
-    if (checkpoint && checkpoint !== this.state.getSnapshot().checkpoint) this.state.update(state => { state.checkpoint = checkpoint; });
+    const checkpointKey = checkpoint === undefined ? undefined : JSON.stringify(checkpoint);
+    const changed = checkpoint !== undefined && checkpointKey !== this.checkpointKey;
+    if (changed) {
+      this.checkpointKey = checkpointKey;
+      this.state.update(state => { state.checkpoint = checkpoint; });
+    }
     if (!checkpoint || (owner.view.creation && !owner.view.transcript.blocks.length && !owner.view.active)) return;
+    if (!changed && this.headRevision !== undefined && !this.state.getSnapshot().failure) return;
     this.dirty = true;
     if (!this.refreshing) this.refreshing = this.refresh().finally(() => { this.refreshing = undefined; });
   }

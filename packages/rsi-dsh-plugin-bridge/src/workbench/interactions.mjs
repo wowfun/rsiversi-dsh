@@ -52,23 +52,33 @@ async function snapshot(next) {
 /** DSH owns the browser Peer, card, waterfall and reply correlation. */
 export function workbenchInteractions(ctx,scope,{scopeTarget}){
   const groups=new Map();
-  async function ask(group,stop,session,kind,row){
+  async function ask(stop,session,kind,row){
     const agent={id:session,ctx};
     const card=kind==='approval'?approvalCard(row):questionCard(row);
     const event=kind==='approval'?'approval/request':'user-questions/request';
     const reply=await ctx.waterfall(scopeTarget(agent,agent),event,{...card,agent,signal:stop.signal},()=>Promise.resolve(undefined));
     if(stop.signal.aborted||reply===undefined)return;
-    let operation;
     if(kind==='approval'){
       if(reply!=='allowed-once'&&reply!=='rejected')return;
-      operation={type:'approval',owner:row.subject.session_id,id:row.id,decision:reply==='allowed-once'?'allow_once':'deny'};
-    }else{
-      operation={type:'question',id:row.id,answer:questionAnswer(row,reply)};
+      return {type:'approval',owner:row.subject.session_id,id:row.id,decision:reply==='allowed-once'?'allow_once':'deny'};
     }
+    return {type:'question',id:row.id,answer:questionAnswer(row,reply)};
+  }
+  async function deliver(group,operation){
     for(const view of group.views){
       if(view.signal.aborted)continue;
       try{await view.call(operation,view.signal);return;}
       catch(error){if(!view.signal.aborted)throw error;}
+    }
+  }
+  /** The native snapshot owns pendency. A failed delivery re-offers the card so
+   * the user can answer again; an independent settlement aborts `stop`. */
+  async function offer(group,stop,session,kind,row){
+    while(!stop.signal.aborted){
+      const operation=await ask(stop,session,kind,row);
+      if(!operation||stop.signal.aborted)return;
+      try{await deliver(group,operation);return;}
+      catch(error){if(!stop.signal.aborted)console.error('DSH interaction delivery:',error.message);}
     }
   }
   function reconcile(group,session,rows){
@@ -81,7 +91,7 @@ export function workbenchInteractions(ctx,scope,{scopeTarget}){
         if(group.pending.has(id))continue;
         const stop=new AbortController();
         group.pending.set(id,stop);
-        void ask(group,stop,session,kind,row).catch(error=>{
+        void offer(group,stop,session,kind,row).catch(error=>{
           if(!stop.signal.aborted)console.error('DSH interaction delivery:',error.message);
         });
       }

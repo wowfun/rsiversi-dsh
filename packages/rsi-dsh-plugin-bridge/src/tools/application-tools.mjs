@@ -45,7 +45,7 @@ export async function applicationTools(ctx,{load,key,generation,sessions,resolve
       row.toolStep=await sessions.withToolAgent(agent,()=>captureStep(agent));
       stop.throwIfAborted();
       const rows=[],delegated=allowed&&new Set(allowed);
-      for(const definition of [...row.toolStep.declarations].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
+      for(const definition of row.toolStep.declarations.sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
         const name=definition.name;
         if(row.reserved.has(name)||delegated&&!delegated.has(name)||name==='report_result')continue;
         if(row.reserved.size+rows.length>=64)break;

@@ -19,11 +19,10 @@ export function requestBoundary() {
   return {
     mutationError,
     detach:operation=>owner.exit(operation),
-    /** @param {AbortSignal} signal Capture admission cancellation.
-     * @param {() => void} dispose Synchronously close the resolved Tool selection,
-     * after release and all admitted callbacks return. Fiber cleanup belongs to
-     * the application lifecycle, not this selection disposer. */
-    async capture(signal,dispose) {
+    /** @param {AbortSignal} signal Capture admission cancellation. The lease
+     * ends after release and all admitted callbacks return; ToolStep owns no
+     * disposable resources, and Fiber cleanup belongs to the application. */
+    async capture(signal) {
       const stop=AbortSignal.any([signal,closed.signal]);
       while(pending)await wait(pending,stop);
       stop.throwIfAborted();
@@ -32,8 +31,7 @@ export function requestBoundary() {
       let references=1,released=false;
       const done=()=>{
         if(--references)return;
-        try {dispose();}
-        finally {leases.delete(lease);if(!leases.size)drained.resolve();}
+        leases.delete(lease);if(!leases.size)drained.resolve();
       };
       const lease={signal:controller.signal,
         release() {if(!released){released=true;controller.abort();done();}},
@@ -68,11 +66,9 @@ export function requestBoundary() {
     },
     async close() {
       closed.abort();
-      const failures=[];
-      for(const lease of leases)try{lease.release();}catch(error){failures.push(error);}
+      for(const lease of leases)lease.release();
       if(leases.size)await drained.promise;
       await pending;
-      if(failures.length)throw new AggregateError(failures,'Request selection disposal failed');
     },
   };
 }

@@ -109,8 +109,13 @@ that contains the brand module.
 The two variants use the same plugin profile. Other modules resolve
 from the selected runtime graph and the enabled packages' public client exports.
 Use the plugin's own routes for lazy resources; an install-only action does not
-mount those routes. The fixed-cohort workbench described below is a separate
-Agent reference document for the Todo and Plan integrations.
+mount those routes. `build-market-document.mjs` packages the matching Host's
+static admission launcher (`index.html`, `launcher.css` and `app.js`), preserving
+same-origin bootstrap cookies, `#rsi-launch` fragment removal, `?brand=original`
+forwarding, expired-ticket recovery and configured `Serve` device-receipt sign-in.
+The fixed-cohort workbench described below is a separate historical React SDK
+reference document for Hosts that supply `apps/web/src/workbench-root.tsx`;
+current zero-WASM Hosts mount `/document/` directly.
 
 The workbench composes the release's message-feedback Host service with its
 published note-size policy alongside the original rating controls. Ratings use

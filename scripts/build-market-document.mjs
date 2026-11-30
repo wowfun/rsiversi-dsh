@@ -9,30 +9,26 @@ export async function buildMarketDocument(base,out,rsi) {
   const staged=join(temporary,'document');
   try {
     await mkdir(staged);
-    await writeDocument(staged,temporary,rsi,receipt);
+    await writeDocument(base,staged,temporary,rsi,receipt);
     await rename(staged,out);
   } finally {
     await rm(temporary,{recursive:true,force:true});
   }
 }
 
-async function writeDocument(out,temporary,rsi,receipt) {
-  await writeFile(join(out,'index.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RSIversi</title><script type="module" src="/app.js"></script><body><p role="status">Opening RSIversi…</p></body></html>');
-  await writeFile(join(out,'app.js'), `const fragment=location.hash;
-history.replaceState(null,'',location.pathname+location.search);
-const ticket=/^#rsi-launch=([0-9a-f]{64})$/.exec(fragment)?.[1];
-const status=document.querySelector('[role=status]');
-try {
-  const headers={'x-rsi-csrf':'1'};
-  if(ticket) headers['x-rsi-launch-ticket']=ticket;
-  const response=await fetch('/api/v2/browser-bootstrap',{method:'POST',credentials:'same-origin',headers});
-  if(!response.ok) throw new Error('Browser authentication failed ('+response.status+')');
-  status.textContent='Preparing the workbench…';
-  const original=new URLSearchParams(location.search).get('brand')==='original';
-  location.replace('/document/'+(original?'?brand=original':''));
-} catch(error) {status.setAttribute('role','alert');status.textContent=String(error.message ?? error);}`);
+async function writeDocument(base,out,temporary,rsi,receipt) {
+  const webRoot=join(rsi,'apps/web');
+  const files=['index.html','launcher.css','app.js','logo.svg'];
+  try {
+    for(const name of files) {
+      const bytes=await readFile(join(base,name)).catch(()=>readFile(join(webRoot,name)));
+      await writeFile(join(out,name),bytes);
+    }
+  } catch(cause) {
+    throw new Error('Market document pairing failed',{cause});
+  }
   const descriptor=join(temporary,'assets.json');
-  await writeFile(descriptor,JSON.stringify({files:['index.html','app.js'],trusted_inline_styles:false}));
+  await writeFile(descriptor,JSON.stringify({files,trusted_inline_styles:false}));
   const check=spawnSync('cargo',['run','--locked','-q','-p','rsi-web-assets','--example','check_bundle','--',out,'--write-pairing',
     receipt.family_sha256,JSON.stringify(receipt.desktop_bridge),'--application-document',descriptor],{cwd:rsi,stdio:'inherit',windowsHide:true});
   if(check.status!==0) throw new Error('Market document pairing failed');
