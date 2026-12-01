@@ -263,7 +263,7 @@ test('PublicWebhook enforces zero-Cookie boundary + HMAC verification, and 4-tup
   assert.equal(v2.status, 'reapproval-required');
   assert.deepEqual(v2.supersededKeys, [v1.key]);
 
-  // WebModuleGraph descriptor collection (`abi: "dsh-cjs-v1"`).
+  // WebModuleGraph descriptor collection (`abi: "rsi-cjs-v1"`).
   const pluginDir = join(dir, 'demo-ui-plugin');
   await mkdir(join(pluginDir, 'dist'), { recursive: true });
   await writeFile(join(pluginDir, 'dist/client.js'), 'window.__ModuleLoader__.load({id:"@demo/ui",factory:()=>({})});');
@@ -275,7 +275,7 @@ test('PublicWebhook enforces zero-Cookie boundary + HMAC verification, and 4-tup
   }));
   const modules = await collectDshWebModules([pluginDir]);
   assert.equal(modules.length, 1);
-  assert.equal(modules[0].abi, 'dsh-cjs-v1');
+  assert.equal(modules[0].abi, 'rsi-cjs-v1');
   assert.match(modules[0].integrity, /^sha256-/);
   await host.close();
 });

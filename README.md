@@ -16,7 +16,7 @@ and `WebModuleGraph` v4:
   4-tuple `(name, version, tarballSha256, scriptsManifestSha256)` `allowBuilds`
   re-approval.
 - **`@rsiversi/dsh-web`** (`packages/dsh-web`): Governed `window.__ModuleLoader__`
-  (`abi: "dsh-cjs-v1"`) exposing the frozen 11-module DSH singleton table,
+  (`abi: "rsi-cjs-v1"`) exposing the frozen 11-module DSH singleton table,
   bridging local UI services (`sessions`, `workspaces`, `locale`,
   `uiConversation`, `resources`, `sidebarRight`, `sidebarRightTabs`, `remote`)
   over `/api/v2/mux`, isolating multi-occurrence Turn/Block renderers, and

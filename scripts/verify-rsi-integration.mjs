@@ -1008,7 +1008,7 @@ assert len(buf) > 0, "TUI produced zero terminal frame bytes"
         const fakeWindow = { reloaded: 0, location: { reload() { fakeWindow.reloaded++; } } };
         const loader = installGovernedModuleLoader({
           globalTarget: fakeWindow,
-          approvedModules: [{ id: '@community/packed-approval-card', abi: 'dsh-cjs-v1' }],
+          approvedModules: [{ id: '@community/packed-approval-card', abi: 'rsi-cjs-v1' }],
         });
 
         // Unmodified CJS bundle format produced by upstream DSH client bundler.

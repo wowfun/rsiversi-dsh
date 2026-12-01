@@ -12,7 +12,7 @@ function hexSha256(bytes) {
 
 /**
  * Inspects enabled third-party DSH plugin directories and produces governed `WebModuleGraph` v4
- * descriptors (`abi: "dsh-cjs-v1"`) so client bundles execute strictly under `HostProfileDocument`
+ * descriptors (`abi: "rsi-cjs-v1"`) so client bundles execute strictly under `HostProfileDocument`
  * enablement, `PackageLease` pinning, and `reload_required` fencing.
  */
 export async function collectDshWebModules(enabledPluginDirs) {
@@ -51,7 +51,7 @@ export async function collectDshWebModules(enabledPluginDirs) {
     descriptors.push({
       id: manifest.name,
       version: manifest.version,
-      abi: 'dsh-cjs-v1',
+      abi: 'rsi-cjs-v1',
       entry: rel,
       bytes: scriptBytes.length,
       sha256: hexSha256(scriptBytes),

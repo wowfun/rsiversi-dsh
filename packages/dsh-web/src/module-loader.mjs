@@ -174,7 +174,7 @@ export function createDefaultSingletons(overrides = {}) {
 
 /**
  * Installs `globalTarget.__ModuleLoader__` strictly governed by `WebModuleGraph` v4
- * (`abi: "dsh-cjs-v1"`). Only modules explicitly listed in `approvedModules` may register.
+ * (`abi: "rsi-cjs-v1"`). Only modules explicitly listed in `approvedModules` may register.
  */
 export function installGovernedModuleLoader({
   globalTarget = globalThis,
@@ -191,7 +191,7 @@ export function installGovernedModuleLoader({
   const singletonTable = new Map(Object.entries(merged));
   const approved = new Map();
   for (const mod of approvedModules) {
-    if (mod.abi && mod.abi !== 'dsh-cjs-v1') continue;
+    if (mod.abi && mod.abi !== 'rsi-cjs-v1') continue;
     approved.set(mod.id, mod);
   }
   const loaded = new Map();
@@ -256,7 +256,7 @@ export function installGovernedModuleLoader({
         return { reloaded: true };
       }
       for (const mod of nextBootManifest?.modules ?? []) {
-        if (mod.abi === 'dsh-cjs-v1' && !approved.has(mod.id)) {
+        if (mod.abi === 'rsi-cjs-v1' && !approved.has(mod.id)) {
           approved.set(mod.id, mod);
         }
       }

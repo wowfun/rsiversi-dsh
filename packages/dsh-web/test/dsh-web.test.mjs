@@ -13,7 +13,7 @@ test('governed __ModuleLoader__ exposes all 11 required DSH singletons, rejects 
   const fakeWindow = { reloaded: 0, location: { reload() { fakeWindow.reloaded++; } } };
   const loader = installGovernedModuleLoader({
     globalTarget: fakeWindow,
-    approvedModules: [{ id: '@third-party/packed-card', abi: 'dsh-cjs-v1' }],
+    approvedModules: [{ id: '@third-party/packed-card', abi: 'rsi-cjs-v1' }],
   });
 
   for (const singleton of REQUIRED_SINGLETON_MODULES) {

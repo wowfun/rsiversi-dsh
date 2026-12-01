@@ -1,7 +1,7 @@
 # Browser Contract (`@rsiversi/dsh-web`)
 
 ## Governed Module Table (`WebModuleGraph` v4)
-- Third-party DSH client bundles (`./client`) execute strictly under `WebModuleGraph` v4 (`abi: "dsh-cjs-v1"`), pinned by `PackageLease` only when explicitly enabled in `HostProfileDocument`.
+- Third-party DSH client bundles (`./client`) execute strictly under `WebModuleGraph` v4 (`abi: "rsi-cjs-v1"`), pinned by `PackageLease` only when explicitly enabled in `HostProfileDocument`.
 - `installGovernedModuleLoader` installs `window.__ModuleLoader__` and exposes the frozen 11-module singleton table:
   - `@deepseek-ai/cordis`
   - `react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`
