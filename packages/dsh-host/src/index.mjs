@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { FourTupleBuildPolicy, stagePackageWithIgnoreScripts } from './build-policy.mjs';
 import { DeepSeekFieldsCoordinator, sendSegmentedDeepSeekRequest } from './deepseek-fields.mjs';
 import { DshHttpRouter, verifyWebhookSignature } from './http-ingress.mjs';
@@ -39,11 +40,19 @@ function sha256Hex(text) {
 export function createDshHost({
   hostId = 'dsh',
   profileDir = null,
-  request = async () => null,
+  request = null,
+  peer = null,
   packagesProvider = () => [],
   sessionLogProvider = async () => [],
   sessionLogEnabled = false,
 } = {}) {
+  const peerRequest =
+    typeof request === 'function'
+      ? request
+      : typeof peer?.request === 'function'
+        ? (method, payload, signal) => peer.request(method, payload, signal ? { signal } : undefined)
+        : null;
+  const fallbackRequest = peerRequest ?? (async () => null);
   const retired = new AbortController();
   const fields = new DeepSeekFieldsCoordinator({
     packagesProvider,
@@ -54,19 +63,25 @@ export function createDshHost({
   const buildPolicy = profileDir ? new FourTupleBuildPolicy(profileDir) : null;
   const toolPolicies = [];
   const toolArounds = new Map();
+  const capturedTools = new Map();
+  const activeViews = new Map();
   const promptSections = new Map();
   const stoppingOutcomes = new Map();
   const remoteHandlers = new Map();
+  let instructions = '';
+  let mergePromptSections = false;
+  let middlewareAppliesToApplicationTools = false;
   let turnStoppingHook = null;
+  let regCounter = 1;
 
-  const backgroundHandle = new BackgroundOwnerHandle(request, {
+  const backgroundHandle = new BackgroundOwnerHandle(fallbackRequest, {
     backgroundDeviceId: `bg-${hostId}`,
     browserOwnerId: 'host-owner',
     retiredSignal: retired.signal,
   });
   const backgroundRecords = new DshRecordRouter(backgroundHandle);
 
-  return {
+  const hostApi = {
     hostId,
     fields,
     httpRouter,
@@ -74,10 +89,40 @@ export function createDshHost({
     backgroundHandle,
     backgroundRecords,
     createRequestHandle(opts) {
-      return new RequestScopedHandle(request, opts);
+      return new RequestScopedHandle(fallbackRequest, opts);
     },
     createReaderHandle(opts) {
-      return new ScopedReaderHandle(request, opts);
+      return new ScopedReaderHandle(fallbackRequest, opts);
+    },
+    setInstructions(text) {
+      instructions = String(text ?? '');
+    },
+    setMergePromptSections(enabled) {
+      mergePromptSections = Boolean(enabled);
+    },
+    setMiddlewareAppliesToApplicationTools(enabled) {
+      middlewareAppliesToApplicationTools = Boolean(enabled);
+    },
+    registerCapturedTool({
+      name,
+      description = '',
+      parameters = { type: 'object', properties: {} },
+      parallelSafe = false,
+      deadlineMs = 60_000,
+      execute,
+    }) {
+      const registration = `reg-${name}-${regCounter++}`;
+      const entry = {
+        registration,
+        name,
+        description,
+        parameters,
+        parallel_safe: Boolean(parallelSafe),
+        deadline_ms: deadlineMs,
+        execute,
+      };
+      capturedTools.set(name, entry);
+      return () => capturedTools.delete(name);
     },
     registerToolPolicy(fn) {
       toolPolicies.push(fn);
@@ -90,9 +135,9 @@ export function createDshHost({
       toolArounds.set(name, handler);
       return () => toolArounds.delete(name);
     },
-    registerPromptSection(name, { order = 0, render }) {
+    registerPromptSection(name, { producer = DSH_PLUGIN_PRODUCER, order = 0, render }) {
       if (promptSections.has(name)) throw new Error(`Duplicate prompt section: ${name}`);
-      promptSections.set(name, { name, order, render });
+      promptSections.set(name, { producer, name, order, render });
       return () => promptSections.delete(name);
     },
     setTurnStoppingHook(fn) {
@@ -104,19 +149,95 @@ export function createDshHost({
     },
     async close() {
       retired.abort(new Error('dsh-host closed'));
+      activeViews.clear();
       fields.close();
       await httpRouter.close();
     },
     async handle(method, args, signal) {
+      if (method === 'plugin.body.read') {
+        return httpRouter.readPagedBodyFragment(args);
+      }
+      if (method === 'plugin_host.activate') {
+        for (const bundle of args?.bundles ?? []) {
+          const entryExport = bundle?.exports?.plugin_entry;
+          if (typeof entryExport === 'string' && entryExport) {
+            const mod = await import(pathToFileURL(entryExport).href);
+            if (typeof mod.activate === 'function') {
+              await mod.activate(hostApi, bundle);
+            }
+          }
+        }
+        return { routes: httpRouter.routeManifest() };
+      }
+      if (method === 'plugin_host.capture_view') {
+        const viewId = args?.view_id;
+        if (typeof viewId !== 'string' || !viewId) throw new Error('view_id is required');
+        const reserved = new Set(args?.reserved_tools ?? []);
+        const viewTools = new Map();
+        const wireTools = [];
+        for (const tool of capturedTools.values()) {
+          if (reserved.has(tool.name)) continue;
+          viewTools.set(tool.registration, tool);
+          wireTools.push({
+            registration: tool.registration,
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+            parallel_safe: tool.parallel_safe,
+            deadline_ms: tool.deadline_ms,
+          });
+        }
+        const renderedSections = [];
+        for (const entry of promptSections.values()) {
+          const content = await entry.render(args, signal);
+          if (typeof content === 'string' && content.length > 0) {
+            if (Buffer.byteLength(content, 'utf8') > 256 * 1024) {
+              throw new Error(`Prompt section ${entry.name} exceeds 256 KiB`);
+            }
+            renderedSections.push({
+              producer: entry.producer,
+              name: entry.name,
+              order: entry.order,
+              content,
+            });
+          }
+        }
+        renderedSections.sort(
+          (a, b) => (a.order - b.order) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+        );
+        activeViews.set(viewId, { tools: viewTools, sessionId: args?.session_id ?? null });
+        return {
+          tools: wireTools,
+          instructions,
+          prompt_sections: renderedSections,
+          merge_prompt_sections: mergePromptSections,
+          middleware: toolPolicies.length > 0,
+          middleware_applies_to_application_tools: middlewareAppliesToApplicationTools,
+          has_turn_stopping: Boolean(turnStoppingHook),
+        };
+      }
+      if (method === 'plugin_host.invoke_tool') {
+        const view = activeViews.get(args?.view_id);
+        if (!view) throw new Error(`Unknown or released captured view: ${args?.view_id}`);
+        const tool = view.tools.get(args?.registration);
+        if (!tool) throw new Error(`Unknown tool registration: ${args?.registration}`);
+        return tool.execute(args?.arguments ?? {}, { signal, sessionId: view.sessionId });
+      }
+      if (method === 'plugin_host.release_view') {
+        activeViews.delete(args?.view_id);
+        return { released: true };
+      }
       if (method === 'deepseek.fields.prepare') return fields.prepare(args, signal);
       if (method === 'deepseek.fields.accept') return fields.accept(args);
       if (method === 'deepseek.fields.abandon') return fields.abandon(args);
-      if (method === 'plugin_host.http_request') return httpRouter.handleHttpRequest(args, signal);
+      if (method === 'plugin_host.http_request') {
+        return httpRouter.handleHttpRequest(args, signal, peerRequest);
+      }
       if (method === 'plugin_host.ws_frame') return httpRouter.handleWsFrame(args, signal);
       if (method === 'plugin_host.remote_call') {
         const fn = remoteHandlers.get(args?.method);
         if (!fn) throw new Error(`Unknown @Remote method: ${args?.method}`);
-        const reqHandle = new RequestScopedHandle(request, {
+        const reqHandle = new RequestScopedHandle(fallbackRequest, {
           origin: args.origin ?? 'device',
           deviceId: args.device_id ?? null,
           isOwner: Boolean(args.is_owner),
@@ -130,7 +251,6 @@ export function createDshHost({
         if (args.request_sha256 && args.request_sha256 !== actualSha) {
           return { decision: 'deny', reason: 'tool argument SHA-256 mismatch' };
         }
-        // Precedence: deny > require_approval > short_circuit > proceed
         let chosen = { decision: 'proceed' };
         const rank = { proceed: 0, short_circuit: 1, require_approval: 2, deny: 3 };
         for (const hook of toolPolicies) {
@@ -148,7 +268,7 @@ export function createDshHost({
         const continuation = async nextArgs => {
           if (continuationUsed) throw new Error('ToolContinuation is single-consumption');
           continuationUsed = true;
-          return request('plugin_host.tool_continue', {
+          return fallbackRequest('plugin_host.tool_continue', {
             session_id: args.session_id,
             call_id: args.call_id,
             arguments: nextArgs ?? args.arguments,
@@ -171,7 +291,7 @@ export function createDshHost({
         return { sections: rows };
       }
       if (method === 'plugin_host.turn_stopping') {
-        const key = `${args.session_id}:${args.turn_id}`;
+        const key = `${args.session_id}:${args.turn_id ?? args.view_id ?? 'active'}`;
         if (stoppingOutcomes.has(key)) return stoppingOutcomes.get(key);
         const outcome = turnStoppingHook
           ? await turnStoppingHook(args, signal)
@@ -190,4 +310,5 @@ export function createDshHost({
       throw new Error(`Unsupported dsh-host method: ${method}`);
     },
   };
+  return hostApi;
 }

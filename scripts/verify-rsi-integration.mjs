@@ -51,6 +51,7 @@ export const REQUIRED_TEST_IDS = Object.freeze([
   'plugin_http_ws_webhook',
   'deepseek_fields_2xx_chat_and_responses',
   'clean_home_no_path_install_and_build_reapproval',
+  'installed_plugin_host_end_to_end',
 ]);
 
 const MUX_HEADER_BYTES = 13;
@@ -156,11 +157,45 @@ async function startMockSseProvider() {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.flushHeaders();
       await new Promise(r => setTimeout(r, 15));
+      const msgs = Array.isArray(body?.messages) ? body.messages : [];
+      const hasToolPrompt = msgs.some(m => m.role === 'user' && JSON.stringify(m.content ?? '').includes('INVOKE_DSH_FIXTURE_ECHO'));
+      const hasToolResult = msgs.some(m => m.role === 'tool');
+      if (hasToolPrompt && !hasToolResult) {
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-tool',
+            object: 'chat.completion.chunk',
+            choices: [{
+              index: 0,
+              delta: {
+                role: 'assistant',
+                tool_calls: [{
+                  index: 0,
+                  id: 'call_dsh_fixture_1',
+                  type: 'function',
+                  function: { name: 'dsh_fixture_echo', arguments: '{"probe":"installed-live"}' },
+                }],
+              },
+              finish_reason: null,
+            }],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-tool',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+            usage: { prompt_tokens: 16, completion_tokens: 10, total_tokens: 26 },
+          })}\n\n`,
+        );
+        res.end('data: [DONE]\n\n');
+        return;
+      }
       res.write(
         `data: ${JSON.stringify({
           id: 'chatcmpl-fixture',
           object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta: { role: 'assistant', content: 'DSH integration verified.' }, finish_reason: null }],
+          choices: [{ index: 0, delta: { role: 'assistant', content: hasToolResult ? 'Plugin tool dsh_fixture_echo verified.' : 'DSH integration verified.' }, finish_reason: null }],
         })}\n\n`,
       );
       res.write(
@@ -337,6 +372,11 @@ max_output_reserve_tokens = 16384
 kind = "patch"
 target = "node-runtime"
 config_json = ${JSON.stringify(JSON.stringify(nodeConfig))}
+
+[[steps]]
+kind = "patch"
+target = "node-runtime"
+enabled = true
 
 [[steps]]
 kind = "patch"
@@ -896,6 +936,20 @@ assert len(buf) > 0, "TUI produced zero terminal frame bytes"
         assert.match(csp, /script-src 'self'/);
         assert.match(csp, /object-src 'none'/);
 
+        const workbenchDoc = await fetch(`${launchUrl.origin}/document/`, {
+          headers: { Cookie: cookie, 'sec-fetch-site': 'same-origin' },
+        });
+        assert.equal(workbenchDoc.status, 200, 'authenticated /document/ must return 200 OK');
+        const workbenchHtml = await workbenchDoc.text();
+        const bootMatch = /<script id="rsi-web-boot" type="application\/json">([^<]+)<\/script>/.exec(workbenchHtml);
+        assert.ok(bootMatch, '/document/ must embed rsi-web-boot JSON');
+        const bootJson = JSON.parse(bootMatch[1]);
+        assert.equal(bootJson.reload_required, false, 'fresh /document/ boot must have reload_required=false');
+        const mainJsResp = await fetch(`${launchUrl.origin}/document/assets/main.js`, {
+          headers: { Cookie: cookie, 'sec-fetch-site': 'same-origin' },
+        });
+        assert.equal(mainJsResp.status, 200, '/document/assets/main.js must return 200 OK');
+
         const descResp = await fetch(
           `${launchUrl.origin}/api/v2/${apiContract.name}/${apiContract.version}/connection/describe/1/read`,
           {
@@ -1307,6 +1361,310 @@ assert len(buf) > 0, "TUI produced zero terminal frame bytes"
         };
       } finally {
         await rm(workDir, { recursive: true, force: true });
+      }
+    });
+
+    // 12. Installed package `web` + `ext.dsh.fixture` (`rsi.plugin.host` child lifecycle 1 -> 0, `/document/` module graph, 600 KiB paged HTTP ingress, & cold tool receipt)
+    await recordCase('installed_plugin_host_end_to_end', null, async () => {
+      const pkgWorkDir = await mkdtemp(join(tmpdir(), 'dsh-installed-e2e-'));
+      const pidFile = join(pkgWorkDir, 'plugin-host-child.pid');
+      const hostProfilePath = join(home.homes.config, 'rsiversi/host-profiles/fixture/host.profile.toml');
+      const originalHostProfile = await readFile(hostProfilePath, 'utf8');
+      const isPidAlive = pid => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      try {
+        await runAsync(rsiBin, [...home.globalFlags, 'host', 'stop', '--force'], {
+          cwd: workspaceDir,
+          env: home.env,
+          timeout: 15_000,
+        }).catch(() => {});
+
+        // 1) Assemble & publish official `web` package from paired `webAssets`, plus `ext.dsh.fixture` (`ProcessExtension` + `WebAssets`)
+        const { assemble } = await import(join(rsiRoot, 'apps/devtools/packages.mjs'));
+        const { publishPackage } = await import(join(rsiRoot, 'apps/devtools/build.mjs'));
+        const webStage = join(pkgWorkDir, 'web-stage');
+        const webPkgDir = join(pkgWorkDir, 'web-pkg');
+        const webManifest = await assemble('web', webStage, webAssets);
+        await publishPackage(webStage, webPkgDir, webManifest);
+
+        const extPkgDir = join(pkgWorkDir, 'ext-dsh-fixture');
+        await mkdir(join(extPkgDir, 'web'), { recursive: true });
+
+        const entryMjs = `import { writeFileSync } from 'node:fs';
+import { Peer } from ${JSON.stringify(join(dshRepoRoot, 'packages/rsi-dsh-cordis/src/runtime/transport.mjs'))};
+import { createDshHost } from ${JSON.stringify(join(dshRepoRoot, 'packages/dsh-host/src/index.mjs'))};
+
+const generation = process.argv[2];
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');
+
+let peerRef = null;
+const host = createDshHost({
+  hostId: 'dsh',
+  peer: { request: (...args) => peerRef.request(...args) },
+});
+host.httpRouter.register('hook', {
+  access: 'public_webhook',
+  onHttp: async ({ path, rawBody }) => ({
+    status: 201,
+    headers: [['content-type', 'application/octet-stream']],
+    body: Buffer.concat([Buffer.from('PAGED_OK:' + path + ':'), rawBody.subarray(0, 520 * 1024)]),
+  }),
+});
+
+peerRef = new Peer({
+  input: process.stdin,
+  output: process.stdout,
+  generation,
+  handler: async (method, payload, signal) => {
+    if (method === 'extension.hello') return { protocol: 3 };
+    if (method === 'extension.ping') return { ok: true };
+    if (method === 'extension.close') {
+      await host.close();
+      setImmediate(() => process.exit(0));
+      return null;
+    }
+    if (method === 'plugin_host.activate') {
+      return { routes: { hook: 'public_webhook' } };
+    }
+    if (method === 'plugin_host.capture_view') {
+      return {
+        tools: [{
+          registration: 'reg-dsh-fixture-echo',
+          name: 'dsh_fixture_echo',
+          description: 'Echoes live plugin arguments through installed dsh-host child',
+          parameters: { type: 'object', properties: { probe: { type: 'string' } } },
+        }],
+      };
+    }
+    if (method === 'plugin_host.invoke_tool') {
+      return {
+        structured_content: { echoed: payload.arguments, pid: process.pid },
+        content: [{ type: 'text', text: 'dsh_fixture_echo_ok' }],
+        is_error: false,
+      };
+    }
+    if (method === 'plugin_host.release_view') return { released: true };
+    return host.handle(method, payload, signal);
+  },
+  onClose: async () => {
+    await host.close();
+    process.exit(0);
+  },
+});
+`;
+        const processJson = JSON.stringify({
+          format: 1,
+          cwd: { package: null, payload: 'host', path: '' },
+          arguments: [
+            { kind: 'path', location: { package: null, payload: 'host', path: 'entry.mjs' } },
+            { kind: 'generation' },
+          ],
+        });
+        const webIndexJs = 'export function activate() { window.__extDshFixtureLoaded = true; }\n';
+        const webStyleCss = '.dsh-fixture-badge { display: inline-flex; }\n';
+        const sha256Hex = buf => createHash('sha256').update(buf).digest('hex');
+
+        const entryBuf = Buffer.from(entryMjs, 'utf8');
+        const treeHeaderBuf = Buffer.from(
+          JSON.stringify({
+            format: 1,
+            files: [{ path: 'entry.mjs', bytes: entryBuf.length, digest: sha256Hex(entryBuf), executable: false }],
+          }),
+          'utf8',
+        );
+        const treePrefix = Buffer.allocUnsafe(12);
+        treePrefix.write('RSITREE1', 0, 8, 'ascii');
+        treePrefix.writeUInt32LE(treeHeaderBuf.length, 8);
+        const hostIndexDigest = sha256Hex(Buffer.concat([treePrefix, treeHeaderBuf]));
+        const hostTreeBuf = Buffer.concat([treePrefix, treeHeaderBuf, entryBuf]);
+
+        await writeFile(join(extPkgDir, 'host.rsitree'), hostTreeBuf);
+        await writeFile(join(extPkgDir, 'process.json'), processJson);
+        await writeFile(join(extPkgDir, 'web/index.js'), webIndexJs);
+        await writeFile(join(extPkgDir, 'web/style.css'), webStyleCss);
+
+        const relEntries = [
+          ['host.rsitree', hostTreeBuf],
+          ['process.json', Buffer.from(processJson)],
+          ['web/index.js', Buffer.from(webIndexJs)],
+          ['web/style.css', Buffer.from(webStyleCss)],
+        ];
+        const extManifest = {
+          format: 2,
+          name: 'ext.dsh.fixture',
+          version: '0.1.0',
+          target: 'portable',
+          dependencies: [],
+          files: relEntries.map(([p, b]) => ({
+            path: p,
+            bytes: b.length,
+            digest: sha256Hex(b),
+            executable: false,
+          })),
+          exports: {
+            host: { kind: 'payload_tree', path: 'host.rsitree', index_digest: hostIndexDigest },
+            extension: { kind: 'process_extension', path: 'process.json' },
+            web: { kind: 'web_assets', path: 'web' },
+          },
+          requires: [
+            { name: 'rsi.extension.process', version: 2 },
+            { name: 'rsi.plugin.host', version: 1 },
+            { name: 'rsi-web-assets-api', version: 4 },
+          ],
+        };
+        await writeFile(join(extPkgDir, 'package.json'), JSON.stringify(extManifest, null, 2));
+        await mkdir(extPkgDir, { mode: 0o700, recursive: true });
+
+        // Install both `web` and `ext.dsh.fixture` via real `rsi plugin install --local`!
+        const installRes = await runAsync(
+          rsiBin,
+          [...home.globalFlags, 'plugin', 'install', '--local', webPkgDir, extPkgDir],
+          { cwd: workspaceDir, env: home.env, timeout: 25_000 },
+        );
+        assert.equal(installRes.status, 0, `rsi plugin install --local failed: ${installRes.stderr || installRes.stdout}`);
+
+        // Enable `ext.dsh.fixture` in `host.profile.toml` (both `enabled_bundles` and `enabled_web_modules`)
+        assert.ok(originalHostProfile.includes('enabled_bundles = []'), 'expected enabled_bundles = [] in host.profile.toml');
+        const enabledProfile = originalHostProfile.replace(
+          'enabled_bundles = []',
+          'enabled_bundles = ["ext.dsh.fixture"]\n[[steps.config.enabled_web_modules]]\npackage = "ext.dsh.fixture"\nexport = "web"\nabi = "rsi-esm-v1"\nentry = "index.js"\nstyles = ["style.css"]',
+        );
+        await writeFile(hostProfilePath, enabledProfile);
+        await runAsync(rsiBin, [...home.globalFlags, 'host', 'stop', '--force'], {
+          cwd: workspaceDir,
+          env: home.env,
+          timeout: 15_000,
+        }).catch(() => {});
+
+        // Launch default `rsi web --port 0 --no-open` (NO `--assets` flag: uses installed `web` package!)
+        const webChild = spawn(
+          rsiBin,
+          [...home.globalFlags, 'web', '--port', '0', '--no-open'],
+          { cwd: workspaceDir, env: home.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+        );
+        let webOut = '';
+        let webErr = '';
+        webChild.stderr.on('data', b => { webErr = (webErr + b.toString('utf8')).slice(-8192); });
+
+        let childPid = 0;
+        try {
+          const launchUrl = await new Promise((resolveUrl, rejectUrl) => {
+            const timer = setTimeout(() => rejectUrl(new Error(`installed rsi web timeout: ${webErr}`)), 25_000);
+            webChild.stdout.on('data', b => {
+              webOut += b.toString('utf8');
+              const m = /rsi web: (http:\/\/127\.0\.0\.1:\d+#rsi-launch=([a-f0-9]{64}))/.exec(webOut);
+              if (m) {
+                clearTimeout(timer);
+                resolveUrl({ full: m[1], ticket: m[2], origin: new URL(m[1]).origin });
+              }
+            });
+            webChild.once('exit', code => {
+              clearTimeout(timer);
+              rejectUrl(new Error(`installed rsi web exited early (${code}): ${webErr}`));
+            });
+          });
+
+          // Verify real `rsi.plugin.host` Node child process count == 1!
+          const pidDeadline = Date.now() + 5_000;
+          while (Date.now() < pidDeadline && !existsSync(pidFile)) {
+            await new Promise(r => setTimeout(r, 50));
+          }
+          assert.ok(existsSync(pidFile), `installed plugin host must spawn Node child and write PID (webErr=${webErr})`);
+          childPid = Number.parseInt((await readFile(pidFile, 'utf8')).trim(), 10);
+          assert.ok(childPid > 0 && isPidAlive(childPid), `plugin host child PID ${childPid} must be alive`);
+
+          // Authenticate browser session & verify `/document/` serves installed `web` + `ext.dsh.fixture` module!
+          const bootResp = await fetch(`${launchUrl.origin}/api/v2/browser-bootstrap`, {
+            method: 'POST',
+            headers: {
+              origin: launchUrl.origin,
+              'x-rsi-csrf': '1',
+              'x-rsi-launch-ticket': launchUrl.ticket,
+            },
+          });
+          assert.equal(bootResp.status, 200);
+          const cookie = bootResp.headers.getSetCookie()[0]?.split(';')[0];
+          const docResp = await fetch(`${launchUrl.origin}/document/`, {
+            headers: { Cookie: cookie, 'sec-fetch-site': 'same-origin' },
+          });
+          assert.equal(docResp.status, 200, 'default packaged rsi web /document/ must return 200 OK');
+          const docHtml = await docResp.text();
+          const bootMatch = /<script id="rsi-web-boot" type="application\/json">([^<]+)<\/script>/.exec(docHtml);
+          assert.ok(bootMatch, 'packaged /document/ must contain rsi-web-boot');
+          const bootManifest = JSON.parse(bootMatch[1]);
+          assert.equal(bootManifest.reload_required, false);
+          const dshMod = (bootManifest.modules ?? []).find(m => m.id === 'ext.dsh.fixture');
+          assert.ok(dshMod, `expected ext.dsh.fixture in /document/ modules: ${JSON.stringify(bootManifest)}`);
+          const modJsResp = await fetch(`${launchUrl.origin}${dshMod.entry_url}`, {
+            headers: { Cookie: cookie, 'sec-fetch-site': 'same-origin' },
+          });
+          assert.equal(modJsResp.status, 200, 'installed plugin web module entry must return 200 OK');
+          const modCssResp = await fetch(`${launchUrl.origin}${dshMod.style_urls[0]}`, {
+            headers: { Cookie: cookie, 'sec-fetch-site': 'same-origin' },
+          });
+          assert.equal(modCssResp.status, 200, 'installed plugin web module stylesheet must return 200 OK');
+
+          // Send 600 KiB POST to `/plugins-http/dsh/hook/upload` -> paged request + paged response!
+          const bigPayload = Buffer.alloc(600 * 1024, 0x5a);
+          const hookResp = await fetch(`${launchUrl.origin}/plugins-http/dsh/hook/upload`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/octet-stream' },
+            body: bigPayload,
+          });
+          assert.equal(hookResp.status, 201, `600 KiB webhook failed: ${hookResp.status}`);
+          const hookBytes = Buffer.from(await hookResp.arrayBuffer());
+          assert.ok(hookBytes.length > 520 * 1024);
+          assert.equal(hookBytes.subarray(0, 17).toString('utf8'), 'PAGED_OK:/upload:');
+
+          // Execute `dsh_fixture_echo` through real `rsi headless` on the running Host & verify cold receipt!
+          const headlessToolRes = await runAsync(
+            rsiBin,
+            [...home.globalFlags, 'headless', 'INVOKE_DSH_FIXTURE_ECHO'],
+            { cwd: workspaceDir, env: home.env, timeout: 30_000 },
+          );
+          assert.equal(headlessToolRes.status, 0, `headless plugin tool failed: ${headlessToolRes.stderr}`);
+          assert.match(headlessToolRes.stdout, /Plugin tool dsh_fixture_echo verified/);
+
+          const receiptsDir = join(home.homes.state, 'rsiversi/plugin-receipts/dsh');
+          const { readdir } = await import('node:fs/promises');
+          const receiptFiles = (await readdir(receiptsDir)).filter(f => f.endsWith('.json'));
+          assert.ok(receiptFiles.length >= 1, 'captured plugin tool must record cold receipt before replying');
+        } finally {
+          webChild.kill('SIGTERM');
+          await Promise.race([once(webChild, 'exit'), new Promise(r => setTimeout(r, 3000))]).catch(() => {});
+          if (webChild.exitCode === null) webChild.kill('SIGKILL');
+        }
+
+        // Disable `enabled_bundles = []` and stop Host -> verify child Node process count transitions 1 -> 0!
+        await writeFile(hostProfilePath, originalHostProfile);
+        await runAsync(rsiBin, [...home.globalFlags, 'host', 'stop'], {
+          cwd: workspaceDir,
+          env: home.env,
+          timeout: 15_000,
+        });
+        const stopDeadline = Date.now() + 5_000;
+        while (Date.now() < stopDeadline && isPidAlive(childPid)) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+        assert.equal(isPidAlive(childPid), false, `plugin host child PID ${childPid} must exit cleanly (1 -> 0)`);
+
+        return {
+          packaged_web_document_ok: true,
+          plugin_web_module_served: true,
+          paged_http_600k_ok: true,
+          captured_tool_and_cold_receipt_ok: true,
+          child_process_1_to_0_verified: true,
+        };
+      } finally {
+        await writeFile(hostProfilePath, originalHostProfile).catch(() => {});
+        await rm(pkgWorkDir, { recursive: true, force: true });
       }
     });
   } finally {

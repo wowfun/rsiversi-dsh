@@ -279,3 +279,63 @@ test('PublicWebhook enforces zero-Cookie boundary + HMAC verification, and 4-tup
   assert.match(modules[0].integrity, /^sha256-/);
   await host.close();
 });
+
+test('DshHttpRouter transfers >128 KiB request and response bodies via plugin.body.read fragments', async () => {
+  const bigRequest = Buffer.alloc(600 * 1024, 0x41);
+  const host = createDshHost({
+    peer: {
+      request: async (method, payload) => {
+        assert.equal(method, 'plugin.body.read');
+        assert.equal(payload.token, 'rust-staged-1');
+        const end = Math.min(payload.offset + 512 * 1024, bigRequest.length);
+        return {
+          offset: payload.offset,
+          data: bigRequest.subarray(payload.offset, end).toString('base64'),
+        };
+      },
+    },
+  });
+  host.httpRouter.register('blob', {
+    access: 'authenticated_device',
+    onHttp: async ({ rawBody }) => {
+      assert.equal(rawBody.length, 600 * 1024);
+      return {
+        status: 201,
+        headers: [['content-type', 'application/octet-stream']],
+        body: Buffer.concat([Buffer.from('OK:'), rawBody]),
+      };
+    },
+  });
+
+  const reply = await host.handle('plugin_host.http_request', {
+    plugin: 'blob',
+    method: 'POST',
+    path: '/put',
+    headers: [],
+    is_owner: true,
+    body_paged: { token: 'rust-staged-1', bytes: bigRequest.length },
+  });
+  assert.equal(reply.status, 201);
+  assert.ok(reply.body_paged?.token);
+  assert.equal(reply.body_paged.bytes, 3 + 600 * 1024);
+
+  const chunks = [];
+  let cursor = 0;
+  while (cursor < reply.body_paged.bytes) {
+    const frag = await host.handle('plugin.body.read', {
+      token: reply.body_paged.token,
+      offset: cursor,
+    });
+    const decoded = Buffer.from(frag.data, 'base64');
+    chunks.push(decoded);
+    cursor += decoded.length;
+  }
+  const fullReply = Buffer.concat(chunks);
+  assert.equal(fullReply.length, 3 + 600 * 1024);
+  assert.equal(fullReply.subarray(0, 3).toString('utf8'), 'OK:');
+  await assert.rejects(
+    host.handle('plugin.body.read', { token: reply.body_paged.token, offset: 0 }),
+    /Unknown or exhausted plugin body token/,
+  );
+  await host.close();
+});
