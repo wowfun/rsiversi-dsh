@@ -4,7 +4,7 @@ import {chmod, mkdir, mkdtemp, open, readFile, rm, truncate, writeFile} from 'no
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {createRequire} from 'node:module';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {packageLocation, releaseLayout, splitPayloads} from '../../src/release/layout.mjs';
 import {installReleaseResolver} from '../../src/release/resolver.mjs';
 import {writePayload, writePayloadFiles} from '../../src/archive/payload.mjs';
@@ -232,8 +232,9 @@ test('a repacked host owns a captured peer and its internal dependencies even af
   assert.ok(resolver.entry('shared'));
 });
 
-test('a plugin can cross a DSH release when its manifest and resolved host peer agree', {skip:!process.env.RSI_DSH_NPM_ROOT},async t=>{
-  const npm=process.env.RSI_DSH_NPM_ROOT,dir=await mkdtemp(join(tmpdir(),'rsi-portable-peer-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+const defaultNpmRoot=fileURLToPath(new URL('../../../../node_modules/npm',import.meta.url));
+test('a plugin can cross a DSH release when its manifest and resolved host peer agree',async t=>{
+  const npm=process.env.RSI_DSH_NPM_ROOT??defaultNpmRoot,dir=await mkdtemp(join(tmpdir(),'rsi-portable-peer-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const boot='node_modules/@deepseek-ai/dsh-app-boot',ext='node_modules/ext',dep='node_modules/semver';
   for(const location of [boot,ext]){await mkdir(join(dir,location),{recursive:true});await writeFile(join(dir,location,'index.js'),"module.exports = require('semver')");}
   const version=JSON.parse(await readFile(join(npm,dep,'package.json'),'utf8')).version;

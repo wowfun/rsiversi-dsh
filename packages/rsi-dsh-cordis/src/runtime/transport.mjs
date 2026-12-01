@@ -1,16 +1,46 @@
 import {MessageFrames,WireFrames} from './frames.mjs';
 
 export const MAX_PENDING = 64;
-const requestClass = method => method === 'extension.ping' ? 'ping' : method === 'extension.close' ? 'close' : 'business';
-const capacity = kind => kind === 'business' ? MAX_PENDING : 1;
+export const MAX_BODY_TRANSFER = 16;
+export const MAX_QUEUED_FRAMES = (MAX_PENDING + MAX_BODY_TRANSFER + 2) * 3;
+
+const BODY_TRANSFER_METHODS = new Set([
+  'body.read',
+  'plugin.body.read',
+  'agent.request-body.read',
+  'agent.operation-body.read',
+  'agent.fork.read',
+  'agent.step-decision.read',
+  'agent.history.read',
+  'application.language.read',
+  'application.submit.read',
+]);
+
+export function isBodyTransferMethod(method) {
+  return BODY_TRANSFER_METHODS.has(method);
+}
+
+const requestClass = method =>
+  method === 'extension.ping' ? 'ping'
+    : method === 'extension.close' ? 'close'
+      : isBodyTransferMethod(method) ? 'body-transfer'
+        : 'business';
+
+const capacity = kind =>
+  kind === 'business' ? MAX_PENDING
+    : kind === 'body-transfer' ? MAX_BODY_TRANSFER
+      : 1;
+
 function countClass(entries, kind) {
   let count = 0;
   for (const entry of entries) if (entry.kind === kind) count++;
   return count;
 }
+
 /** The peer finished handling the request and returned an error response. */
 export class RemoteRequestError extends Error {}
-/** Independent input/output pumps; no request holds either pump while awaiting a callback. */
+
+/** Independent input/output pumps (`rsi.extension.transport` v3); single FIFO queue with dedicated body-transfer slots. */
 export class Peer {
   #input; #output; #frames; #handler; #port; #drainOnCancel;
   #pending = new Map(); #incoming = new Map(); #next = 0; #lastIncoming = 0;
@@ -47,8 +77,8 @@ export class Peer {
       this.#port.postMessage(frame.bytes);
       this.#written(frame); return;
     }
-    // Each outbound slot retains request + cancel; each inbound slot retains one reply.
-    if (this.#queue.length >= (MAX_PENDING + 2) * 3) throw new Error('output capacity');
+    // Each outbound slot (64 business + 16 body-transfer + 1 ping + 1 close) retains request + cancel; each inbound slot retains one reply => 246 frames.
+    if (this.#queue.length >= MAX_QUEUED_FRAMES) throw new Error('output capacity');
     this.#queue.push(frame);
     this.#pump();
   }

@@ -7,9 +7,12 @@ import {mkdir,mkdtemp,readdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {installNpm,moveRegistryCache,profileState,registryCache,registryEnvironment} from '../../src/registry/npm-install.mjs';
+import {existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {installNpm,registryEnvironment} from '../../src/registry/npm-install.mjs';
 
-const npm=process.env.RSI_DSH_NPM_ROOT;
+const defaultNpm=fileURLToPath(new URL('../../../../node_modules/npm',import.meta.url));
+const npm=process.env.RSI_DSH_NPM_ROOT??(existsSync(defaultNpm)?defaultNpm:undefined);
 test('compatible plugin dependency ranges share one installed module', {skip:!npm},async t=>{
   const dir=await mkdtemp(join(tmpdir(),'rsi-npm-placement-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -56,25 +59,6 @@ test('only credential-free registry networking survives the npm child environmen
   assert.deepEqual(registryEnvironment({HTTP_PROXY:'http://user:password@proxy:123',https_proxy:'http://localhost:456',
     NO_PROXY:'127.0.0.1',TOKEN:'secret',NODE_OPTIONS:'--inspect'}),{HTTPS_PROXY:'http://localhost:456',NO_PROXY:'127.0.0.1',NODE_USE_ENV_PROXY:'1'});
   assert.deepEqual(registryEnvironment({HTTP_PROXY:'socks://proxy',NO_PROXY:'localhost'}),{NO_PROXY:'localhost'});
-});
-test('opening an existing profile moves only its npm cache outside portable backup',async t=>{
-  const root=await mkdtemp(join(tmpdir(),'rsi-portable-cache-'));
-  t.after(()=>rm(root,{recursive:true,force:true}));
-  const profile=join(root,'work'),legacy=join(profile,'cache','npm');
-  await mkdir(legacy,{recursive:true});await writeFile(join(legacy,'tarball'),'previous');
-  await writeFile(join(profile,'cache','mine'),'profile data');
-  await moveRegistryCache(profile);await moveRegistryCache(profile);
-  assert.equal(await readFile(join(registryCache(profile),'tarball'),'utf8'),'previous');
-  assert.deepEqual(await readdir(join(profile,'cache')),['mine']);
-  await mkdir(legacy);await writeFile(join(legacy,'tarball'),'alternate');
-  await moveRegistryCache(profile);
-  const old=(await readdir(profileState(profile))).find(name=>name.startsWith('npm-previous-'));
-  assert.equal(await readFile(join(profileState(profile),old,'tarball'),'utf8'),'alternate');
-  await mkdir(legacy);await writeFile(join(legacy,'tarball'),'latest');
-  await moveRegistryCache(profile);
-  const backups=(await readdir(profileState(profile))).filter(name=>name.startsWith('npm-previous-'));
-  assert.equal(backups.length,1,'older displaced legacy caches are retired instead of accumulating');
-  assert.equal(await readFile(join(profileState(profile),backups[0],'tarball'),'utf8'),'latest');
 });
 test('two isolated installs reuse the integrity-checked registry tarball', {skip:!npm},async t=>{
   const root=await mkdtemp(join(tmpdir(),'rsi-registry-cache-'));

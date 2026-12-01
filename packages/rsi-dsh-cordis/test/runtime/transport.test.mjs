@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough, Writable } from 'node:stream';
 import { MessageChannel } from 'node:worker_threads';
-import { Peer, MAX_PENDING } from '../../src/runtime/transport.mjs';
+import { Peer, MAX_PENDING, MAX_BODY_TRANSFER, MAX_QUEUED_FRAMES } from '../../src/runtime/transport.mjs';
 import { MAX_FRAME_BYTES } from '../../src/runtime/frames.mjs';
 import { discoverNode, runtimeEnvironment, supportsNode } from '../../src/runtime/node.mjs';
 
@@ -191,11 +191,61 @@ test('the generation must be a string at construction', () => {
   assert.throws(() => new Peer({generation: 42}), /invalid generation/);
 });
 test('Node probe rejects shims, scrubs configuration and returns actual executable', async () => {
-  assert.equal(supportsNode('24.8.0'), false); assert.equal(supportsNode('24.9.0'), true);
+  assert.equal(supportsNode('22.17.0'), false); assert.equal(supportsNode('22.18.0'), true);
   assert.deepEqual(runtimeEnvironment({ NODE_OPTIONS: '--inspect', NODE_PATH: 'bad', npm_config_registry: 'bad' }), {});
   await assert.rejects(discoverNode({ executable: 'fake.cmd' }));
   const result = await discoverNode({ executable: process.execPath });
   assert.equal(result.version, process.version);
+});
+
+for (const factory of [pair, portPair]) test(`${factory.name}: v3 dedicated body-transfer slots prevent deadlock under 64 saturated business requests`, async t => {
+  assert.equal(MAX_BODY_TRANSFER, 16);
+  assert.equal(MAX_QUEUED_FRAMES, 246);
+  let rightRef;
+  const gate = Promise.withResolvers();
+  const a = new PassThrough(), b = new PassThrough();
+  const { port1, port2 } = new MessageChannel();
+  const usePorts = factory === portPair;
+  const left = new Peer({
+    ...(usePorts ? { port: port1 } : { input: b, output: a }),
+    generation: 'v3-body',
+    handler: async (method, payload) => {
+      if (method === 'reverse.business') {
+        await gate.promise;
+        return payload.index;
+      }
+      if (method === 'agent.request-body.read' || method === 'body.read') {
+        return { chunk: payload.offset };
+      }
+      return null;
+    },
+  });
+  const right = new Peer({
+    ...(usePorts ? { port: port2 } : { input: a, output: b }),
+    generation: 'v3-body',
+    handler: async (method, payload) => {
+      if (method === 'agent.load.events') {
+        const pulled = payload.index < MAX_BODY_TRANSFER
+          ? (await rightRef.request('agent.request-body.read', { offset: payload.index })).chunk
+          : payload.index;
+        await gate.promise;
+        return pulled;
+      }
+      return payload;
+    },
+  });
+  rightRef = right;
+  t.after(() => { left.close(); right.close(); a.destroy(); b.destroy(); port1.close(); port2.close(); });
+  const reverseBusiness = Array.from({ length: MAX_PENDING }, (_, index) => right.request('reverse.business', { index }));
+  await assert.rejects(right.request('reverse.business', { index: 999 }), /capacity/);
+  const business = Array.from({ length: MAX_PENDING }, (_, index) => left.request('agent.load.events', { index }));
+  await assert.rejects(left.request('agent.load.events', { index: 999 }), /capacity/);
+  const bodyReads = Array.from({ length: MAX_BODY_TRANSFER }, (_, i) => left.request('body.read', { offset: i }));
+  await assert.rejects(left.request('body.read', { offset: 99 }), /capacity/);
+  assert.deepEqual(await Promise.all(bodyReads), Array.from({ length: MAX_BODY_TRANSFER }, (_, i) => ({ offset: i })));
+  gate.resolve();
+  assert.deepEqual(await Promise.all(business), Array.from({ length: MAX_PENDING }, (_, i) => i));
+  assert.deepEqual(await Promise.all(reverseBusiness), Array.from({ length: MAX_PENDING }, (_, i) => i));
 });
 
 test('cooperative cancellation keeps the caller pending until the remote cleanup reply',async t=>{

@@ -1,0 +1,25 @@
+{
+  "name": "@rsiversi/dsh-host",
+  "version": "0.2.0",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./host": "./src/host.mjs",
+    "./build-policy": "./src/build-policy.mjs",
+    "./principals": "./src/principals.mjs",
+    "./records": "./src/records.mjs",
+    "./deepseek-fields": "./src/deepseek-fields.mjs",
+    "./http-ingress": "./src/http-ingress.mjs",
+    "./web-modules": "./src/web-modules.mjs"
+  },
+  "files": [
+    "src"
+  ],
+  "dependencies": {
+    "rsi-dsh-cordis": "0.1.0"
+  }
+}

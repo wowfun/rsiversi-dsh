@@ -1,5 +1,4 @@
-import {lstat,mkdir,readdir,rename,rm,writeFile} from 'node:fs/promises';
-import {randomUUID} from 'node:crypto';
+import {mkdir,writeFile} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {basename,dirname,join,delimiter} from 'node:path';
 import {createRequire} from 'node:module';
@@ -21,28 +20,6 @@ export function registryEnvironment(source=process.env) {
   }
   if(network.HTTP_PROXY || network.HTTPS_PROXY) network.NODE_USE_ENV_PROXY='1';
   return network;
-}
-
-export async function moveRegistryCache(profile) {
-  const legacy=join(profile,'cache','npm'),stateDir=profileState(profile),destination=registryCache(profile);
-  const previous=await lstat(legacy).catch(error=>{if(error.code!=='ENOENT')throw error;});
-  if(!previous?.isDirectory())return;
-  await mkdir(stateDir,{recursive:true});
-  const current=await lstat(destination).catch(error=>{if(error.code!=='ENOENT')throw error;});
-  // A previous application version may have populated its old location
-  // again. Retain only the latest displaced backup so repeated legacy runs
-  // cannot accumulate unbounded download trees.
-  if(!current) {
-    await rename(legacy,destination);
-    return;
-  }
-  const latestBackup='npm-previous-'+randomUUID();
-  await rename(legacy,join(stateDir,latestBackup));
-  const entries=await readdir(stateDir).catch(()=>[]);
-  for(const name of entries) {
-    if(name.startsWith('npm-previous-') && name!==latestBackup)
-      await rm(join(stateDir,name),{recursive:true,force:true});
-  }
 }
 
 export const npmImportFlags = Object.freeze(['--ignore-scripts','--bin-links=false','--install-links=true',

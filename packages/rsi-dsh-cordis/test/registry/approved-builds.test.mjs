@@ -9,7 +9,10 @@ import {Worker} from 'node:worker_threads';
 import {once} from 'node:events';
 import {runtimeEnvironment} from '../../src/runtime/node.mjs';
 
-const npm=process.env.RSI_DSH_NPM_ROOT;
+import {fileURLToPath} from 'node:url';
+import {existsSync} from 'node:fs';
+const defaultNpm=fileURLToPath(new URL('../../../../node_modules/npm',import.meta.url));
+const npm=process.env.RSI_DSH_NPM_ROOT??(existsSync(defaultNpm)?defaultNpm:undefined);
 test('registry script decisions use the resolved version for each instance',async()=>{
   const instance=version=>({name:'@sample/build',version,location:'node_modules/@sample/build',
     item:{resolved:'https://registry.example/build-'+version+'.tgz'}});

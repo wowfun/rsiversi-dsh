@@ -5,7 +5,7 @@ import { Peer } from './runtime/transport.mjs';
 import { loadCohort } from './runtime/cohort.mjs';
 import { supportsNode } from './runtime/node.mjs';
 
-if (!supportsNode(process.version)) throw new Error('Node >=24.9.0 required');
+if (!supportsNode(process.version)) throw new Error('Node >=22.18.0 required');
 
 // Stdout is exclusively the protocol. Trusted plugins can still access native IO.
 for (const name of ['log', 'info', 'debug', 'warn', 'error']) {
@@ -27,8 +27,8 @@ peer = new Peer({ input: process.stdin, output: process.stdout, generation, onCl
   await extension.close(); process.stdin.destroy(); process.exitCode = 0;
 }, handler: async (method, args, signal) => {
   if (method === 'extension.hello') {
-    if (args?.protocol !== 2) throw new Error('unsupported extension protocol');
-    return { protocol: 2 };
+    if (args?.protocol !== 3) throw new Error('unsupported extension protocol');
+    return { protocol: 3 };
   }
   if (method === 'extension.close') { await extension.close(); return null; }
   if (method === 'extension.ping') return null;

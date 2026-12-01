@@ -23,7 +23,7 @@ export function runtimeEnvironment(source = process.env) {
 }
 export function supportsNode(version) {
   const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
-  return match !== null && (+match[1] > 24 || (+match[1] === 24 && +match[2] >= 9));
+  return match !== null && (+match[1] > 22 || (+match[1] === 22 && +match[2] >= 18));
 }
 async function probe(program) {
   return new Promise((resolve, reject) => {
@@ -38,7 +38,7 @@ async function probe(program) {
       try {
         if (code !== 0 || output.length > 4096) throw new Error('Node probe failed');
         const info = JSON.parse(output);
-        if (!supportsNode(info.version) || !isAbsolute(info.executable)) throw new Error('Node >=24.9.0 required');
+        if (!supportsNode(info.version) || !isAbsolute(info.executable)) throw new Error('Node >=22.18.0 required');
         resolve(info);
       } catch (error) { reject(error); }
     });

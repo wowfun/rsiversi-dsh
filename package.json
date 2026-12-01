@@ -2,12 +2,18 @@
   "name": "rsiversi-dsh",
   "private": true,
   "type": "module",
-  "workspaces": ["packages/*"],
-  "engines": {"node": ">=24.9.0"},
-  "devDependencies": {"esbuild": "0.28.1"},
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1"
+  },
   "scripts": {
-    "test": "node --test packages/*/test/**/*.test.mjs scripts/*.test.mjs",
-    "test:market": "node scripts/test-market.mjs",
+    "test": "node --test packages/*/test/*.test.mjs packages/*/test/**/*.test.mjs scripts/*.test.mjs",
+    "verify:rsi": "node scripts/verify-rsi-integration.mjs --no-skip",
     "build:upstream": "node scripts/build-upstream.mjs"
   }
 }

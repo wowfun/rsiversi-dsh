@@ -6,7 +6,10 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {importRelease} from '../../src/release/import.mjs';
 
-const npmRoot=process.env.RSI_DSH_NPM_ROOT;
+import {existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+const defaultNpm=fileURLToPath(new URL('../../../../node_modules/npm',import.meta.url));
+const npmRoot=process.env.RSI_DSH_NPM_ROOT??(existsSync(defaultNpm)?defaultNpm:undefined);
 test('a shipped bundle can be selected from a profile while runtime services remain immutable',{skip:!npmRoot},async t=>{
   const root=await mkdtemp(join(tmpdir(),'rsi-shipped-bundle-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const runtime='@deepseek-ai/dsh',name='@deepseek-ai/installable-fixture',location='node_modules/'+name;
